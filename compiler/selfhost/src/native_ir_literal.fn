@@ -98,6 +98,14 @@ fn irFoldLiterals(&unit irUnit) bool {
                 }
                 _: false
             }
+            if irKeepsFactor(&unit, place) {
+                var product = irReadInstruction(&unit, place)
+                product.operation = .Copy
+                product.literal = 0
+                product.trap = 0
+                unit.instructions.set(place, product)
+                continue
+            }
             if !copies && !constants.has(left) && !constants.has(right) &&
                 !constants.has(index) continue
             var item = irReadInstruction(&unit, place)
@@ -120,6 +128,15 @@ fn irFoldLiterals(&unit irUnit) bool {
         }
     }
     decided
+}
+
+/// Whether an instruction multiplies a word by one.
+fn irKeepsFactor(&unit irUnit, at u64) bool {
+    const multiplies = match unit.instructions.operation(at) { Multiply: true _: false }
+    if !multiplies || unit.instructions.right(at) != 0 return false
+    const item = irReadInstruction(&unit, at)
+    item.wide && item.literal == 1 && !item.real && !item.memory && item.left != 0 &&
+        item.index == 0
 }
 
 fn irFoldArguments(&unit irUnit, &constants irConstants, id u64) void {
@@ -286,10 +303,18 @@ fn irHoldLiteral(&item irInstruction, value u64) void {
     }
 }
 
-/// A sum with zero is a copy, and no check of it fails.
+/// An operation with zero that keeps its other word is a copy, and no check of it fails.
 fn irDropZero(&item irInstruction) void {
-    const sums = match item.operation { Add: true Subtract: true _: false }
-    if !sums || !item.wide || item.memory || item.left == 0 || item.right != 0 ||
+    const keeps = match item.operation {
+        Add: true
+        Subtract: true
+        Or: true
+        Xor: true
+        ShiftLeft: true
+        ShiftRight: true
+        _: false
+    }
+    if !keeps || !item.wide || item.memory || item.left == 0 || item.right != 0 ||
         item.literal != 0 return
     item = irInstruction {
         operation = .Copy
@@ -330,6 +355,13 @@ fn irWorkOut(&item irInstruction, left u64, right u64) bool {
     if down {
         irHoldLiteral(&item, left >> right)
         return true
+    }
+    match irWorkOutLong(&item, left, right) {
+        Some(long): {
+            irHoldLiteral(&item, long)
+            return true
+        }
+        None: {}
     }
     if left > 0x7fffffff || right > 0x7fffffff return false
     const value u64 = match item.operation {
@@ -375,6 +407,22 @@ fn irWorkOut(&item irInstruction, left u64, right u64) bool {
     if !item.wide && value > 0x7fffffff return false
     irHoldLiteral(&item, value)
     true
+}
+
+/// What whole words without a sign give, as long as no bit of the result is lost.
+fn irWorkOutLong(&item irInstruction, left u64, right u64) Option<u64> {
+    if !item.wide || item.memory || item.index != 0 || item.signed && item.trap != 0 return .None
+    const most = irAllOnes(true)
+    match item.operation {
+        And: .Some(left & right)
+        Or: .Some(left | right)
+        Xor: .Some(left ^ right)
+        Add: if left <= most - right { .Some(left + right) } else { .None }
+        Subtract: if left >= right { .Some(left - right) } else { .None }
+        Multiply: if right == 0 || left <= most / right { .Some(left * right) } else { .None }
+        ShiftLeft: if right < 64 && left <= most >> right { .Some(left << right) } else { .None }
+        _: .None
+    }
 }
 
 /// The outcome of a condition for two literals that no sign bit touches.

@@ -3,7 +3,12 @@ package foundation.compiler
 /// Whether a call needs the frame of the function that makes it.
 fn irNeedsFrame(&unit irUnit, instruction irInstruction) bool {
     match instruction.operation {
-        Call: !irReadCall(&unit, instruction.call).leaf && !irSilent(&unit, instruction)
+        Call: {
+            const call = irReadCall(&unit, instruction.call)
+            if call.leaf || irSilent(&unit, instruction) return false
+            // C that is no part of the runtime has to leave the chain of frames as it was.
+            !irNotes(&unit) || irCrowds(call) || irEntersOthers(&unit, instruction.site)
+        }
         _: false
     }
 }
@@ -42,6 +47,7 @@ fn irAvoids(&unit irUnit, &busy wordTable) bool {
 /// the body. The weights count a way that returned early twice, so they may reach two calls.
 fn irDelays(&unit irUnit) bool {
     if !unit.traced || unit.library || unit.resident || unit.foreign return false
+    if irNotes(&unit) && irEnteredByC(&unit) return false
     var busy = zeroWords(unit.blocks.len())
     var weight u64 = 0
     var calls u64 = 0
@@ -63,7 +69,7 @@ fn irDelays(&unit irUnit) bool {
             busy.set(id, 1)
         }
     }
-    irAvoids(&unit, &busy)
+    calls == 0 || irAvoids(&unit, &busy)
 }
 
 /// Link the frame of a function around its calls instead of around its body.

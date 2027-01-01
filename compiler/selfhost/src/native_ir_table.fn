@@ -371,7 +371,8 @@ struct irValues {
                 stacked = (flags & 2) != 0
                 stored = (flags & 4) != 0
                 wide = (flags & 8) != 0
-                bytes = flags >> 4
+                counts = (flags & 16) != 0
+                bytes = flags >> 5
             }
         }
     }
@@ -381,7 +382,8 @@ struct irValues {
         // SAFETY: The table holds two words from here on.
         unsafe {
             *row = irPair(value.register, irFlag(value.temporary, 0) | irFlag(value.stacked, 1) |
-                irFlag(value.stored, 2) | irFlag(value.wide, 3) | (value.bytes << 4))
+                irFlag(value.stored, 2) | irFlag(value.wide, 3) |
+                irFlag(value.counts, 4) | (value.bytes << 5))
             *(row + 1) = value.literal
         }
     }

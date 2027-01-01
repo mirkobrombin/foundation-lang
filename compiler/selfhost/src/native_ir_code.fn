@@ -32,10 +32,20 @@ fn irCodeName(
             None: {}
         }
     }
-    if plan.external || (closure && irOpenSignature(&machine, &program, &plan.signature)) {
+    const plain = irOpenSignature(&machine, &program, &plan.signature)
+    if plan.external || (closure && plain) ||
+        (!plain && irOwnsCalls(&machine) && irEntersBody(&program, target)) {
         return .Some(irNameCode(&b, target, plan.fixed, indirect))
     }
     .Some(irNameCallable(&b, target, plan.fixed, indirect))
+}
+
+/// Whether a function can be entered without knowing it. One that is being compiled is not here.
+fn irEntersBody(&program firProgram, target u64) bool {
+    const selected = program.functions.take(target) else { return false }
+    const enters = selected.hasBody && !selected.taskFunction && !selected.sharedImport
+    program.functions.restore(target, $selected)
+    enters
 }
 
 fn irNameCallable(&b irBuilder, target u64, count u64, indirect bool) irValue {
@@ -167,7 +177,15 @@ fn irMakeClosure(
         i += 1
     }
     const room u64 = if size == 0 { 1 } else { size }
-    const block = irAllocateBytes(&b, room, alignment, span) else { return false }
+    // What is lent to a call ends with it, and so does the environment. It lies in the frame when
+    // nothing in it needs a release.
+    const lent = b.lending && b.holder == 0 && parts.len() == 0 && room <= 256
+    b.lending = false
+    const found = if lent {
+        const home = b.claimAligned(room, alignment)
+        Option.Some(irAddress(&b, home))
+    } else { irAllocateBytes(&b, room, alignment, span) }
+    const block = found else { return false }
     const environment = irBehind(block)
     if header != 0 { irStore(&b, environment, 1, irValue {}) }
     var offset = header
@@ -182,6 +200,10 @@ fn irMakeClosure(
         if !irCapture(&b, &machine, &program, item, &type, target) return false
         offset += width
         i += 1
+    }
+    if lent {
+        irStoreCode(&b, place, block, code, irValue {})
+        return true
     }
     const routine = irNameRoutine(&b, &machine, &parts, alignment) else { return false }
     irStoreCode(&b, place, block, code, routine)
@@ -370,8 +392,9 @@ fn irCallCode(
     }
     var types = irParameterTypes(&plan)
     const environment = irLoad(&b, slot, .U64)
-    if call.entered != 0 && !once {
-        const id = call.entered - 1
+    const entered = if call.entered != 0 { call.entered } else { irLentClosure(&b, slot) }
+    if entered != 0 && !once {
+        const id = entered - 1
         const placed = b.unit.inlined.len()
         const answer = irEnterClosure(
             &b, &machine, &program, id, environment, &values, &type, sink, span)
@@ -418,11 +441,13 @@ fn irEnterClosure(
         const mark = irMark(&b)
         discard b.unit.inlined.add(id)
         const outer = replace b.level with level
+        const place = replace b.around with b.weight
         const home = b.hold(environment)
         const around = replace b.environment with home.register
         result = irInlineCall(&b, &machine, &program, &callee, id, &values, &type, sink, span)
         b.environment = around
         b.level = outer
+        b.around = place
         if !irValuePresent(result) && mark.depth == 0 { irRewind(&b, mark) }
     }
     program.functions.restore(id, $callee)

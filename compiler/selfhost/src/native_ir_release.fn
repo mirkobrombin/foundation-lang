@@ -309,6 +309,7 @@ fn irExportUnit(
     if silent {
         b.unit.traced = true
         b.unit.boundary = irNameSymbol(&b, name)
+        if !machine.windows { b.emit(irInstruction { operation = .Enter }) }
     } else { frame = irEnterExport(&b, &function, name, file) }
     var values = newArena<irPassed>()
     var i u64 = 0
@@ -339,7 +340,9 @@ fn irExportUnit(
     const kept = b.hold(answer)
     irTurnTexts(&b, &edits, "fdn_abi_text_give")
     if type.kind == .StringValue { irTurnText(&b, slot, "fdn_abi_text_give") }
-    if !silent { irLeaveExport(&b, frame) }
+    if !silent { irLeaveExport(&b, frame) } else {
+        if !machine.windows { b.emit(irInstruction { operation = .Leave }) }
+    }
     if record && !pointed {
         const place = b.claim(32)
         const copied = match carrier {

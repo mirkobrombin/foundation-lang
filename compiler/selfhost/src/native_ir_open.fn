@@ -20,11 +20,13 @@ struct irCheckpoint {
     bindings u64
     top u64
     floor u64
+    made u64
     alone u64
     claims u64
     base u64
     scope u64
     depth u64
+    fused u64
     block u64
     weight u64
     cold bool
@@ -70,10 +72,12 @@ fn irMark(&b irBuilder) irCheckpoint {
         top = b.top
         floor = b.floor
         alone = b.alone.len()
+        made = b.made.len()
         claims = b.unit.claims.len()
         base = b.base
         scope = b.scope
         depth = b.depth
+        fused = b.fused
         block = block
         weight = b.weight
         cold = b.cold
@@ -135,11 +139,15 @@ fn irRewind(&b irBuilder, mark irCheckpoint) void {
     b.top = mark.top
     b.floor = mark.floor
     b.alone.shrink(mark.alone)
+    b.made.shrink(mark.made)
+    b.lending = false
     b.unit.claims.shrink(mark.claims)
     if b.spreads { b.berths.shrink(mark.claims) }
     b.base = mark.base
     b.scope = mark.scope
     b.depth = mark.depth
+    b.fused = mark.fused
+    b.awaited = 0
     b.block = mark.block
     b.weight = mark.weight
     b.cold = mark.cold
@@ -148,6 +156,7 @@ fn irRewind(&b irBuilder, mark irCheckpoint) void {
     b.unit.traced = mark.traced
     b.frames = mark.frames
     b.passing = mark.passing
+    if b.leavesDepth > mark.depth { b.leaves = 0 }
     b.result = mark.result
     b.exit = mark.exit
     b.next = mark.next

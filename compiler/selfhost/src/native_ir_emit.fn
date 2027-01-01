@@ -427,8 +427,14 @@ fn irSpares(&w irWriter, item irInstruction) bool {
         Copy: item.left != 0 && item.target != w.shown
         Branch: true
         Choose: true
+        Check: irShowsAny(&w, item)
         _: false
     }
+}
+
+/// Whether the flags already say what a check asks, that a register holds zero.
+fn irShowsAny(&w irWriter, item irInstruction) bool {
+    item.trap == 0x85 && optionU64Present(irShownCondition(&w, item, 0x85))
 }
 
 /// Whether the flags still show the last comparison when an instruction begins.
@@ -456,11 +462,11 @@ fn irRunsInto(&w irWriter, &unit irUnit, item irInstruction) u64 {
 
 /// The condition that a branch on the sign of a register or on zero finds in the
 /// flags of the instruction which computed it.
-fn irShownCondition(&w irWriter, item irInstruction) Option<u64> {
+fn irShownCondition(&w irWriter, item irInstruction, condition u64) Option<u64> {
     if item.real || item.memory || item.left != w.shown || item.wide != w.shownWide ||
         item.right != 0 || item.literal != 0 return .None
-    if item.condition == 0x84 || item.condition == 0x85 return .Some(item.condition)
-    if item.condition == 0x8c || item.condition == 0x8d return .Some(item.condition - 4)
+    if condition == 0x84 || condition == 0x85 return .Some(condition)
+    if condition == 0x8c || condition == 0x8d return .Some(condition - 4)
     .None
 }
 
@@ -504,13 +510,14 @@ fn irWriteMultiply(&w irWriter, &machine nativeMachine, item irInstruction) void
         return
     }
     if irClobbersData(item) {
+        var factor u64 = 1
         if item.right == 0 {
             irLoadLiteral(&machine, 1, item.literal, item.wide)
         } else {
-            irFetch(&w, &machine, item.right, 1)
+            factor = irSource(&w, &machine, item.right, 1)
         }
         irFetch(&w, &machine, item.left, 0)
-        irRegisters(&machine, item.wide, false, 0xf7, 1, 4, 1)
+        irRegisters(&machine, item.wide, false, 0xf7, 1, 4, factor)
         irTrap(&w, &machine, item)
         irKeep(&w, &machine, item.target, 0)
         return
@@ -582,6 +589,7 @@ fn irWriteShift(&w irWriter, &machine nativeMachine, item irInstruction) void {
         x64(&machine, item.literal, 1)
     }
     irKeep(&w, &machine, item.target, target)
+    if item.right == 0 && item.literal != 0 { irShow(&w, item) }
 }
 
 fn irWriteDivide(&w irWriter, &machine nativeMachine, item irInstruction) void {
@@ -791,6 +799,9 @@ fn irWriteChoice(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const compared = item.index == 0
     const test u64 = if compared { 16 } else { irHome(&w, item.index) }
     const shown = compared || w.shown == item.index && w.shownWide && item.right != 0
+    // The sign alone speaks of the result, also where the sum went around.
+    const signed = shown && !compared && (item.condition == 0x8c || item.condition == 0x8d)
+    const condition = if signed { item.condition - 4 } else { item.condition }
     // What the choice still reads must not be the register that it writes.
     const turned = target == left && target != 0
     const chosen u64 = if turned || target == test && !shown { 0 } else { target }
@@ -798,7 +809,7 @@ fn irWriteChoice(&w irWriter, &machine nativeMachine, item irInstruction) void {
     if turned && item.right != 0 && other <= 16 {
         // The word that is there already stays unless the other one is wanted.
         irTestChoice(&w, &machine, item, test, shown)
-        const opposite u64 = 0x0f + ((item.condition - 0x40) ^ 1) * 256
+        const opposite u64 = 0x0f + ((condition - 0x40) ^ 1) * 256
         if other < 16 { irRegisters(&machine, true, false, opposite, 2, target, other) } else {
             irMemoryOperand(&machine, true, false, opposite, 2, target, irSlot(&w, item.right))
         }
@@ -817,7 +828,7 @@ fn irWriteChoice(&w irWriter, &machine nativeMachine, item irInstruction) void {
         }
     }
     irTestChoice(&w, &machine, item, test, shown)
-    const opcode u64 = 0x0f + (item.condition - 0x40) * 256
+    const opcode u64 = 0x0f + (condition - 0x40) * 256
     if left < 16 { irRegisters(&machine, true, false, opcode, 2, chosen, left) } else {
         irMemoryOperand(&machine, true, false, opcode, 2, chosen, irSlot(&w, item.left))
     }
@@ -1029,21 +1040,31 @@ fn irWriteCall(
     irAcross(&w, &machine, &unit, position, true)
     machine.trail.safe = machine.stream.len()
     const call = irReadCall(&unit, item.call)
-    const silent = irSilent(&unit, item)
-    if !call.leaf && !silent { irLocateCall(&w, &machine, &unit, item.site) }
+    const noted = irLeavesNote(&unit, item)
+    const silent = noted || irSilent(&unit, item)
+    if !call.leaf && !silent {
+        if irNotes(&unit) && irCrowds(call) { irDropNote(&machine) }
+        irLocateCall(&w, &machine, &unit, item.site)
+    }
     var moves = newArena<irTransfer>()
     var places = newWordTable()
     var passing = irPassing { windows = w.windows }
+    var stored u64 = 0
     var i u64 = 0
     while i < call.count {
         const source = irReadArgument(&unit, call.first + i)
         discard places.add(passing.place(&unit, source))
+        if source.stored { stored += 1 }
         i += 1
     }
     const outgoing u64 = if w.windows { 0 } else { firAlignUp(passing.stack, 16) }
     if outgoing != 0 {
         irAluLiteral(&machine, 0x29, true, 4, outgoing)
         if w.resident { nativeNoteMove(&machine, outgoing) }
+    }
+    if noted {
+        irOutsideSlot(&machine)
+        irThreadWord(&machine, 0x208948)
     }
     i = 0
     while i < call.count {
@@ -1054,6 +1075,16 @@ fn irWriteCall(
         if place < irStackPlace() continue
         const offset = place - irStackPlace() + (if w.windows { irHomeSpace() } else { 0 })
         const outgoingWord = irLocation { base = 4 displacement = offset }
+        // A large value goes two words at a time, as it does from one place to another.
+        if stored >= 8 && source.stored && i < call.count && places.at(i) == place + 8 {
+            const next = irReadArgument(&unit, call.first + i)
+            if next.stored && next.literal == source.literal + 8 {
+                irMoveWide(&machine, 0x100f, 0, source.literal)
+                irVectorOperand(&machine, 0, 0x110f, 0, outgoingWord)
+                i += 1
+                continue
+            }
+        }
         if !source.stored && source.register != 0 && !unit.isReal(source.register) {
             const held = irSource(&w, &machine, source.register, 0)
             irMemoryOperand(&machine, true, false, 0x89, 1, held, outgoingWord)
@@ -1099,7 +1130,7 @@ fn irWriteCall(
     irEnterCall(&machine, &unit, call)
     const storage = w.storage
     nativeNoteCall(&machine, &unit, &w.allocation, call, &places, storage)
-    if silent { irNoteReturn(&w, &machine, &unit, item.site) }
+    if silent { irNoteReturn(&w, &machine, &unit, item.site, outgoing) }
     if irPassesThrough(&unit, call) { irNotePassage(&machine) }
     if outgoing != 0 {
         irAluLiteral(&machine, 0x01, true, 4, outgoing)
@@ -1125,7 +1156,7 @@ fn irWriteCall(
             irKeep(&w, &machine, item.target, 0)
         }
     }
-    if !call.leaf && irEntersC(&unit, item.site) { irCheckChain(&machine) }
+    if !call.leaf && irEntersOthers(&unit, item.site) { irCheckChain(&machine) }
     irAcross(&w, &machine, &unit, position, false)
 }
 
@@ -1251,11 +1282,36 @@ fn irWriteName(&w irWriter, &machine nativeMachine, &unit irUnit, item irInstruc
 /// Move the widest parts first. The last eight bytes can overlap the ones before.
 /// A short value was often written a word at a time just before, and a processor
 /// waits when it reads two such words at once, so its words move one by one.
+/// Move up to eight bytes, those of three or five to seven in two halves that share some.
+fn irWriteFew(&machine nativeMachine, source irLocation, target irLocation, size u64) void {
+    const half u64 = if size > 4 { 4 } else { size }
+    if size == half || size == 8 {
+        const byte = size == 1
+        if size <= 2 {
+            irMemoryOperand(&machine, false, false, if byte { 0xb60f } else { 0xb70f }, 2, 0, source)
+        } else {
+            irMemoryOperand(&machine, size == 8, false, 0x8b, 1, 0, source)
+        }
+        if size == 2 { x64(&machine, 0x66, 1) }
+        irMemoryOperand(&machine, size == 8, byte, if byte { 0x88 } else { 0x89 }, 1, 0, target)
+        return
+    }
+    const last = size - half
+    irVectorOperand(&machine, 0xf3, 0x100f, 0, source)
+    irVectorOperand(&machine, 0xf3, 0x100f, 1, irLater(source, last))
+    irVectorOperand(&machine, 0xf3, 0x110f, 0, target)
+    irVectorOperand(&machine, 0xf3, 0x110f, 1, irLater(target, last))
+}
+
 fn irWriteTransfer(&w irWriter, &machine nativeMachine, item irInstruction) void {
     var source = irLocation { base = 5 displacement = item.displacement }
     var target = irLocation { base = 5 displacement = item.literal }
     if !item.frame { source.base = irSource(&w, &machine, item.left, 0) }
     if item.right != 0 { target.base = irSource(&w, &machine, item.right, 1) }
+    if item.size <= 8 {
+        irWriteFew(&machine, source, target, item.size)
+        return
+    }
     const load u64 = 0x100f
     const store u64 = 0x110f
     var at u64 = 0
@@ -1360,6 +1416,18 @@ fn irFrameSlot(&machine nativeMachine) void {
     }
 }
 
+/// Load the address of the place where a call into C leaves the end of the stack into RAX.
+fn irOutsideSlot(&machine nativeMachine) void {
+    irReachSymbol(&machine, 0, nativeOutsideSlot())
+}
+
+/// Tell a trace that this code runs now, and not C behind an earlier call.
+fn irDropNote(&machine nativeMachine) void {
+    irOutsideSlot(&machine)
+    irThreadWord(&machine, 0x00c748)
+    x64(&machine, 0, 4)
+}
+
 /// Load the entry of a symbol in the global offset table. Windows has none, and the object takes
 /// the address itself.
 fn irReachSymbol(&machine nativeMachine, target u64, name String) void {
@@ -1371,11 +1439,31 @@ fn irReachSymbol(&machine nativeMachine, target u64, name String) void {
     discard machine.sites.calls.uses.add(nativeReference { offset = at index = symbol got = true })
 }
 
+/// Keep at RBP-32 where the stack ended when C was called that enters this code now.
+fn irKeepNote(&machine nativeMachine) void {
+    irOutsideSlot(&machine)
+    // mov rcx, fs:[rax]; mov [rbp - 32], rcx
+    irThreadWord(&machine, 0x088b48)
+    x64(&machine, 0xe04d8948, 4)
+}
+
+fn irGiveNote(&machine nativeMachine) void {
+    irOutsideSlot(&machine)
+    // mov rcx, [rbp - 32]; mov fs:[rax], rcx
+    x64(&machine, 0xe04d8b48, 4)
+    irThreadWord(&machine, 0x088948)
+}
+
 /// Link the frame at RBP-48. Only RAX and RCX change. The frame names the table
 /// of the function instead of a place, so that a call writes one word. Its kind is
 /// three where the frame lies on the stack at its place below RBP, so that a trace
-/// can go on from the return address, and two elsewhere.
-fn irPushFrame(&w irWriter, &machine nativeMachine, &unit irUnit) void {
+/// can go on from the return address, and two elsewhere. Code that C enters keeps in the
+/// frame where the stack ended when this program called C.
+fn irPushFrame(&w irWriter, &machine nativeMachine, &unit irUnit, keeps bool) void {
+    if keeps && unit.boundary != 0 {
+        irKeepNote(&machine)
+        return
+    }
     irFrameSlot(&machine)
     irThreadWord(&machine, 0x088b48)
     x64(&machine, 0xd04d8948, 4)
@@ -1388,10 +1476,23 @@ fn irPushFrame(&w irWriter, &machine nativeMachine, &unit irUnit) void {
     x64(&machine, if unit.resident { 0x02f845c6 } else { 0x03f845c6 }, 4)
     x64(&machine, 0xd04d8d48, 4)
     irThreadWord(&machine, 0x088948)
+    if machine.windows || unit.library return
+    if keeps {
+        irKeepNote(&machine)
+        irThreadWord(&machine, 0x00c748)
+        x64(&machine, 0, 4)
+        return
+    }
+    x64(&machine, 0xe045c748, 4)
+    x64(&machine, 0, 4)
 }
 
 /// Unlink the frame at RBP-48. The runtime reports a broken chain.
-fn irPopFrame(&machine nativeMachine) void {
+fn irPopFrame(&machine nativeMachine, &unit irUnit) void {
+    if irNotes(&unit) && unit.boundary != 0 {
+        irGiveNote(&machine)
+        return
+    }
     irFrameSlot(&machine)
     if machine.windows {
         irCompareChain(&machine)
@@ -1407,6 +1508,7 @@ fn irPopFrame(&machine nativeMachine) void {
     irShortHere(&machine, unbroken)
     x64(&machine, 0xd04d8b48, 4)
     x64(&machine, 0x08894864, 4)
+    if irEnteredByC(&unit) { irGiveNote(&machine) }
 }
 
 fn irLinkedSlot(&unit irUnit) irLocation {
@@ -1481,7 +1583,7 @@ fn irLocatePanic(&w irWriter, &machine nativeMachine, &unit irUnit, site u64) vo
         x64(&machine, 0xe8, 1)
         discard w.trace.links.add(machine.stream.len())
         x64(&machine, 0, 4)
-    }
+    } else { if irNotes(&unit) { irDropNote(&machine) } }
     irLocateRecord(&w, &machine, &unit, site)
 }
 
@@ -1494,7 +1596,8 @@ fn irWriteLink(&w irWriter, &machine nativeMachine, &unit irUnit) void {
         x64PatchHere(&machine, w.trace.links.at(i))
         i += 1
     }
-    irPushFrame(&w, &machine, &unit)
+    irPushFrame(&w, &machine, &unit, false)
+    if !w.windows { irDropNote(&machine) }
     x64(&machine, 0xc3, 1)
 }
 
@@ -1672,7 +1775,7 @@ fn irTestsLowest(item irInstruction) bool {
 
 fn irWriteBranch(&w irWriter, &machine nativeMachine, given irInstruction) void {
     var item = given
-    match irShownCondition(&w, given) {
+    match irShownCondition(&w, given, given.condition) {
         Some(condition): { item.condition = condition }
         None: {
             // One can be taken away from every number but the lowest, and is a short literal.
@@ -1936,14 +2039,16 @@ fn irWriteInstruction(
         Carry: irWriteCarried(&w, &machine, item)
         Check: {
             if item.memory { irWriteMemoryCompare(&w, &machine, item) } else {
-                irWriteCompare(&w, &machine, item)
+                // The flags still show whether there was anything left.
+                if !irShowsAny(&w, item) { irWriteCompare(&w, &machine, item) }
             }
             irTrap(&w, &machine, item)
         }
         Call: irWriteCall(&w, &machine, &unit, item, position)
         Enter: {
             if !unit.library {
-                irPushFrame(&w, &machine, &unit)
+                const keeps = irEnteredByC(&unit)
+                irPushFrame(&w, &machine, &unit, keeps)
             } else {
                 if item.signed {
                     irLinkFrame(&w, &machine, &unit, &function, input, position)
@@ -1957,7 +2062,7 @@ fn irWriteInstruction(
             if unit.library {
                 irUnlinkFrame(&machine, &unit)
             } else {
-                irPopFrame(&machine)
+                irPopFrame(&machine, &unit)
             }
         }
         Branch: {
@@ -2146,6 +2251,16 @@ fn irPad(&machine nativeMachine, count u64) void {
     if left == 1 { x64(&machine, 0x90, 1) }
 }
 
+/// Bytes in front of a loop that the way into it runs through or jumps over.
+fn irPadLoop(&machine nativeMachine, count u64) void {
+    if machine.arm || count <= irLongestPad() * 2 {
+        irPad(&machine, count)
+        return
+    }
+    x64(&machine, 0xeb | (count - 2) << 8, 2)
+    irPad(&machine, count - 2)
+}
+
 fn irAlignLine(&machine nativeMachine) void {
     const inside = machine.stream.len() % 64
     if inside != 0 { irPad(&machine, 64 - inside) }
@@ -2228,7 +2343,7 @@ fn irWriteBody(
             const count u64 = if !w.final { 63 } else {
                 irPlacePadding(&unit, &w.placement, i - 1, at)
             }
-            irPad(&machine, count)
+            irPadLoop(&machine, count)
         }
         const offset = machine.stream.len() - w.origin
         w.offsets.set(id, offset)

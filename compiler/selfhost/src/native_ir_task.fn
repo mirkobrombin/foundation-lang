@@ -34,6 +34,15 @@ fn irWait(
     target Option<irMemory>
 ) bool {
     const plan = firPlanWait(&function, wait)
+    match plan.local {
+        Some(local): {
+            if b.awaited == local + 1 {
+                b.awaited = 0
+                return irWaitInPlace(&b, &machine, &program, &function, wait, local, target)
+            }
+        }
+        None: {}
+    }
     const handle = match plan.local {
         Some(local): match b.binding(local) {
             Place(address): address
@@ -52,10 +61,186 @@ fn irWait(
         Some(place): { discard words.add(irAddress(&b, place)) }
         None: { discard words.add(irValue {}) }
     }
-    if b.holder != 0 && b.depth == 0 {
+    if irSuspends(&b) {
         return irValuePresent(irPoll(&b, "fdn_task_poll_wait", &words, plan.span))
     }
     irValuePresent(irTracedCall(&b, "fdn_task_wait", &words, false, plan.span))
+}
+
+/// Whether the code at hand can return and continue later: it belongs to a task or to one that
+/// runs in it.
+fn irSuspends(&b irBuilder) bool { b.holder != 0 && b.depth == b.fused }
+
+/// Whether a function waits for a task.
+fn irWaits(&function firFunction) bool {
+    var i u64 = 0
+    while i < function.expressions.len() {
+        match nativeOperand(&function, i) {
+            TaskWait(item): { discard item return true }
+            _: {}
+        }
+        i += 1
+    }
+    false
+}
+
+/// The task that an expression waits for, when it is the value of a local.
+fn irAwaitedLocal(&function firFunction, id u64) Option<u64> {
+    match nativeOperand(&function, id) {
+        TaskWait(wait): match nativeOperand(&function, wait.taskValue) {
+            Move(item): .Some(item.local)
+            _: .None
+        }
+        _: .None
+    }
+}
+
+/// The call that starts the task of a local, when the statement behind does nothing but wait for
+/// it. Such a task needs no life of its own.
+fn irStarterOf(&function firFunction, item firVariableStatement, next firStatementValue) Option<u64> {
+    const start = match nativeOperand(&function, item.initializer) {
+        Spawn(found): found.call
+        _: { return .None }
+    }
+    const waited = match next {
+        Variable(value): irAwaitedLocal(&function, value.initializer)
+        Expression(value): irAwaitedLocal(&function, value.expression)
+        Discard(value): irAwaitedLocal(&function, value.expression)
+        ReturnValue(value): match value.value {
+            Some(id): irAwaitedLocal(&function, id)
+            None: .None
+        }
+        _: { return .None }
+    }
+    const local = waited else { return .None }
+    if local == item.local { .Some(start) } else { .None }
+}
+
+/// Whether the body of a task can run in the task that waits for it.
+fn irFuses(&b irBuilder, &machine nativeMachine, &program firProgram, &function firFunction, id u64) bool {
+    if !irSuspends(&b) || !irKeepsCalls(&machine) || b.unit.instructions.len() >= 6000 return false
+    const call = match nativeOperand(&function, id) {
+        Call(found): found
+        _: { return false }
+    }
+    if !cCallKindFunction(call.kind) return false
+    var i u64 = 0
+    while i < b.apart.len() {
+        if b.apart.at(i) == call.function return false
+        i += 1
+    }
+    const selected = program.functions.take(call.function) else { return false }
+    var callee = selected
+    const known = callee.taskFunction && callee.hasBody && !callee.sharedImport && !callee.closure
+    var fits = false
+    if known && (callee.expressions.len() <= 96 || !program.shared.at(call.function)) {
+        const outer = replace machine.fusing with true
+        fits = irInlinable(&machine, &program, call.function, &callee, irMovedLevels() + 1)
+        machine.fusing = outer
+    }
+    program.functions.restore(call.function, $callee)
+    fits
+}
+
+/// Leave the start of a task to the next statement when that one waits for it at once.
+fn irDefers(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    value firStatementValue,
+    &statements wordTable,
+    next u64
+) bool {
+    if next >= statements.len() || !irSuspends(&b) return false
+    const item = match value {
+        Variable(found): found
+        _: { return false }
+    }
+    if match nativeOperand(&function, item.initializer) { Spawn(_): false _: true } return false
+    const firStatement { value as following span } = firStatementAt(
+        &function, cU64At(&statements, next))
+    discard span
+    const starter = irStarterOf(&function, item, following) else { return false }
+    if !irFuses(&b, &machine, &program, &function, starter) return false
+    const slot = b.claim(8)
+    b.retain()
+    irStore(&b, slot, 8, irValue {})
+    b.bind(item.local, .Place(slot))
+    b.awaited = item.local + 1
+    b.starter = starter
+    true
+}
+
+/// Start a task and wait for it, in place when that works.
+fn irWaitInPlace(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    wait firTaskWaitExpression,
+    local u64,
+    target Option<irMemory>
+) bool {
+    const starter = b.starter
+    var type = cExpressionTypeAt(&function, wait.taskValue)
+    var result = semanticTypeArgument(&type, 0)
+    var call = match nativeOperand(&function, starter) {
+        Call(found): found
+        _: { return false }
+    }
+    const span = firExpressionAt(&function, wait.taskValue).span
+    const sink = match target { Some(place): irSink.Memory(place) None: .Nothing }
+    const mark = irMark(&b)
+    b.purpose = .Fuse
+    if irCallInto(&b, &machine, &program, &function, &call, &result, sink, span) return true
+    if mark.depth != 0 return false
+    irRewind(&b, mark)
+    discard b.apart.add(call.function)
+    const slot = match b.binding(local) {
+        Place(address): address
+        _: { return false }
+    }
+    if !irSpawn(&b, &machine, &program, &function, firSpawnExpression { call = starter },
+        &type, slot, span) return false
+    irWait(&b, &machine, &program, &function, wait, target)
+}
+
+/// Run the body of a task in the one that waits for it. The runtime gives it locals of its own,
+/// and lets the tasks that stand in the queue go before it and before the one that waits.
+fn irFuseTask(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    &values arena<irPassed>,
+    &type semanticType,
+    sink irSink,
+    span sourceSpan
+) Option<irValue> {
+    const slot = b.claim(8)
+    irStore(&b, slot, 8, irValue {})
+    var words = irValues {}
+    discard words.add(irAddress(&b, slot))
+    if !irValuePresent(irPoll(&b, "fdn_task_place_enter", &words, span)) return .None
+    const selected = program.functions.take(id) else { return .None }
+    var callee = selected
+    discard b.unit.inlined.add(id)
+    const outer = replace b.level with irMovedLevels() + 1
+    const around = replace b.around with b.weight
+    b.fused += 1
+    const result = irInlineCall(&b, &machine, &program, &callee, id, &values, &type, sink, span)
+    b.fused = b.fused - 1
+    b.level = outer
+    b.around = around
+    program.functions.restore(id, $callee)
+    const value = result else { return .None }
+    if b.open {
+        words = irValues {}
+        discard words.add(irAddress(&b, slot))
+        if !irValuePresent(irPoll(&b, "fdn_task_place_leave", &words, span)) return .None
+    }
+    .Some(value)
 }
 
 /// Take a result that lives in registers.
@@ -136,7 +321,8 @@ fn irOpenTask(
     }
     const width = firAlignUp(result.stride * result.count, 8)
     b.unit.header = irResultPlace() + width
-    if irReacts(&function) {
+    // A task in place may wait for the callback of an operation too.
+    if irReacts(&function) || irWaits(&function) {
         b.unit.operation = b.unit.header
         b.unit.header += 8
     }
@@ -324,7 +510,7 @@ fn irTransferPart(place sourceSpan, result nativeStorage) irUnit {
     irClosePart(&b, irValue {}, false)
 }
 
-/// Release the block, and the result that nobody took.
+/// Release the result that nobody took. The block ends with its task.
 fn irReleasePart(
     &machine nativeMachine,
     place sourceSpan,
@@ -346,7 +532,6 @@ fn irReleasePart(
         b.jump(done)
         b.begin(done)
     }
-    irReleaseBlock(&b, block, 0, 0)
     .Some(irClosePart(&b, irValue {}, false))
 }
 
@@ -366,7 +551,7 @@ fn irFactoryPart(place sourceSpan, &body irUnit) irUnit {
     }
     var words = irValues {}
     discard words.add(irValue {})
-    const block = irRuntimeCall(&b, "fdn_alloc", &words, true)
+    const block = irRuntimeCall(&b, "fdn_task_block", &words, true)
     b.unit.extent = b.unit.arguments.len()
     const first = body.first
     i = 0
@@ -383,6 +568,6 @@ fn irFactoryPart(place sourceSpan, &body irUnit) irUnit {
     discard words.add(irPartAddress(&b, .Poll))
     discard words.add(irPartAddress(&b, .Transfer))
     discard words.add(irPartAddress(&b, .Release))
-    const handle = irRuntimeCall(&b, "fdn_task_spawn", &words, true)
+    const handle = irRuntimeCall(&b, "fdn_task_spawn_block", &words, true)
     irClosePart(&b, handle, true)
 }

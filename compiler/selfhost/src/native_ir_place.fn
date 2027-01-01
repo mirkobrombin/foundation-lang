@@ -495,7 +495,8 @@ fn irPlacePadding(&unit irUnit, &placement irPlacement, first u64, at u64) u64 {
     while count < 64 {
         // The processor reads thirty-two bytes at once.
         const longest = irLongestPad()
-        const steps = (count + longest - 1) / longest
+        // A jump leaves out what two empty steps do not cover.
+        const steps u64 = if count > longest * 2 { 2 } else { (count + longest - 1) / longest }
         // More of them cost more than the best so far, wherever they lead.
         if entered * steps >= lowest break
         const cost = irPlaceCost(&unit, &placement, first, at + count) * 4 + entered * steps

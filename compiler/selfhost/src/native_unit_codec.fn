@@ -6,7 +6,7 @@ import std.text
 /// FNU v8 uses little-endian u32 words for lengths, counts and offsets.
 /// Each reference table introduces its names at the first use of each local index.
 fn nativeUnitMagic() u64 {
-    0x09554e46
+    0x0a554e46
 }
 
 fn nativeUnitLimit() u64 {
@@ -265,7 +265,8 @@ struct nativeUnitLayout {
         if self.arm || at < self.next || at == 0 || at > self.size return false
         self.next = at + 1
         distance == irTracePassed() ||
-            distance < self.size && self.size - distance >= at + irTracePlaceSize()
+            (distance & 0xffffff) < self.size &&
+            self.size - (distance & 0xffffff) >= at + irTracePlaceSize()
     }
 
     /// Take a table of call places. An entry either comes next or is known already,
@@ -289,7 +290,7 @@ struct nativeUnitLayout {
             }
             if end - at < irTraceFunctionSize() || !self.texts.add(at) ||
                 !self.texts.add(at + 4) || !self.texts.add(at + 8) ||
-                nativeUnitWord(code, at + 16) > 1 return false
+                (nativeUnitWord(code, at + 16) > 1 && at != start + irTracePlaceSize()) return false
             const caller = nativeUnitWord(code, at + 12)
             at += irTraceFunctionSize()
             if caller == at - start && at < end continue

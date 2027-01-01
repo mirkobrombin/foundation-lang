@@ -95,6 +95,18 @@ fn irRuntimeLeaf(&program firProgram, id u64, callerPackage String) bool {
     imported && firFrameRuntimeLeaf(&program, id, callerPackage)
 }
 
+/// Whether a function of the runtime gives a block of memory.
+fn irAsksForMemory(&program firProgram, id u64) bool {
+    const selected = program.functions.take(id) else { return false }
+    const found = match copyFirStringOption(selected.cSymbol) {
+        Some(symbol): symbol == "foundation_runtime_memory_allocate" ||
+            symbol == "foundation_runtime_memory_resize"
+        None: false
+    }
+    program.functions.restore(id, $selected)
+    found
+}
+
 fn irOperationPresent(operation Option<irOperation>) bool {
     match operation { Some(found): { discard found true } None: false }
 }
@@ -135,15 +147,33 @@ fn irAcceptedCall(
         _: { return false }
     }
     if call.typeArguments.len() != 0 || call.arguments.len() > irArgumentLimit() return false
-    if level == 0 || irRuntimeLeaf(&program, call.function, callerPackage) return true
+    if level == 0 return true
+    if irRuntimeLeaf(&program, call.function, callerPackage) {
+        if irAsksForMemory(&program, call.function) { machine.fills += 1 }
+        return true
+    }
     if level == irMovedLevels() + 1 && machine.unfolds == call.function + 1 return true
     if firNumberWorks(&program, call.function) return true
     if irAlwaysWorks(irMethodOf(&machine, &program, call.function)) return true
-    const selected = program.functions.take(call.function) else { return false }
+    // The slot of a function being compiled is empty. A call of it stays a call.
+    const selected = program.functions.take(call.function) else {
+        machine.keeps += 1
+        return irKeepsCalls(&machine)
+    }
     var callee = selected
     const inner = irInlineLevel(&program, call.function, level)
+    // Only a task in place starts others.
+    if callee.taskFunction {
+        const starts = callee.hasBody && machine.fusing && irKeepsCalls(&machine)
+        program.functions.restore(call.function, $callee)
+        machine.keeps += 1
+        return starts
+    }
     const accepted = if callee.hasBody {
-        irInlinable(&machine, &program, call.function, &callee, inner)
+        if irInlinable(&machine, &program, call.function, &callee, inner) { true } else {
+            machine.keeps += 1
+            irKeepsCalls(&machine) && irOrdinaryFunction(&callee) && !callee.closure
+        }
     } else {
         guarded && !machine.library && irOrdinaryFunction(&callee) &&
             callee.returnType.kind != .StructValue
@@ -152,12 +182,20 @@ fn irAcceptedCall(
     accepted
 }
 
+/// Whether an inlined body can call functions of the program. A trace finds the bodies around such
+/// a call by its return address.
+fn irKeepsCalls(&machine nativeMachine) bool {
+    !machine.arm && machine.alone && !machine.library
+}
+
 enum irForm {
     Plain
     // An allocation, which needs a frame only where it finds no memory.
     Allocated
     // Something that needs the frame of its function.
     Framed
+    // An end of a channel in use, whose value has no place of its own.
+    Exchange
     Call
     Refused
 }
@@ -174,8 +212,8 @@ fn irAcceptedForm(&value firExpressionValue) irForm {
         CallbackCall(item): { discard item irForm.Framed }
         ChannelValue(item): { discard item irForm.Framed }
         ChannelSenderClone(item): { discard item irForm.Framed }
-        ChannelSend(item): { discard item irForm.Framed }
-        ChannelReceive(item): { discard item irForm.Framed }
+        ChannelSend(item): { discard item irForm.Exchange }
+        ChannelReceive(item): { discard item irForm.Exchange }
         _: .Plain
     }
 }
@@ -198,10 +236,12 @@ fn irAcceptedExpressions(
         const form = irAcceptedForm(&expression.value)
         const kind = expression.type.kind
         function.expressions.restore(i, $expression)
+        if match form { Allocated: true _: false } { machine.fills += 1 }
         const accepted = match form {
             Plain: level == 0 || kind != .StringValue || !irJoins(&function, i)
             Allocated: level == 0 || !machine.library
-            Framed: level == 0
+            Framed: level == 0 || function.taskFunction
+            Exchange: level == 0
             Refused: false
             Call: {
                 var call = match nativeOperand(&function, i) {
@@ -305,7 +345,8 @@ fn irAcceptedFunction(
 ) bool {
     const synthetic = irSynthetic(&function)
     if !function.hasBody || !irPlainFunction(&function) || (synthetic && level != 0) ||
-        (function.taskFunction && (level != 0 || irHasCaptures(&function))) return false
+        (function.taskFunction &&
+        (level != 0 && !machine.fusing || irHasCaptures(&function))) return false
     if function.parameters.len() > irArgumentLimit() ||
         (!synthetic && !firHasEntryBlock(&function)) return false
     if function.returnType.kind != .Void && function.returnType.kind != .Never {
@@ -326,7 +367,7 @@ fn irInlineLevel(&program firProgram, id u64, level u64) u64 {
     if level < moved && program.shared.at(id) { moved + 1 } else { level + 1 }
 }
 
-fn irInlineDepth() u64 { irMovedLevels() + 4 }
+fn irInlineDepth() u64 { irMovedLevels() + 8 }
 
 /// An inlined body enters no frame. What it calls must be inlined as well,
 /// need no frame, or be an import. Where frames open for such a call, it must be
@@ -341,16 +382,31 @@ fn irInlinable(
 ) bool {
     const moved = level <= irMovedLevels()
     const most u64 = if moved { 4 } else { 2 }
+    // Deep down only bodies that are hardly longer than their call.
+    if level > irMovedLevels() + 4 && callee.expressions.len() > 24 return false
     if level > irInlineDepth() || irTooLong(&callee, most) ||
         callee.returnType.kind == .Never return false
     const at = id * irInlineDepth() + level - 1
     while machine.judged.len() <= at { discard machine.judged.add(0) }
     const known = machine.judged.at(at)
-    if known != 0 return known == 2
+    if (known & 4) != 0 { machine.keeps += 1 }
+    if known != 0 return known != 1
     const fits = moved || !irTooLong(&callee, 1) || irKeepsVectors(&machine, &program, &callee)
+    const kept = machine.keeps
+    const filled = machine.fills
     const accepted = fits && irAcceptedFunction(&machine, &program, &callee, level)
-    machine.judged.set(at, if accepted { 2 } else { 1 })
+    // One bit for a body with calls in it, and one for a body that asks for memory.
+    var judged u64 = if accepted { 2 } else { 1 }
+    if accepted && machine.keeps != kept { judged += 4 }
+    if accepted && machine.fills != filled { judged += 8 }
+    machine.judged.set(at, judged)
     accepted
+}
+
+/// What is known of an accepted body: four when it has calls, and eight when it asks for memory.
+fn irJudged(&machine nativeMachine, id u64, level u64) u64 {
+    const at = id * irInlineDepth() + level - 1
+    if at < machine.judged.len() { machine.judged.at(at) & 12 } else { 0 }
 }
 
 /// Whether a function is short and calls itself. Its body can then lie once inside

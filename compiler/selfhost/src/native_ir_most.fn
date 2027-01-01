@@ -32,6 +32,12 @@ struct irLimits {
     }
 }
 
+/// A load or a choice whose result says how many values lie in a row in memory. An address has no
+/// room for more than half of all numbers, and every value takes a byte or more.
+fn irCountMark() u64 { 16 }
+
+fn irMostCounted() u64 { irAllOnes(true) >> 1 }
+
 /// The largest number that an instruction reads.
 fn irMostRead(item irInstruction, most u64) u64 {
     const all = irAllOnes(item.wide)
@@ -50,9 +56,9 @@ fn irMostGiven(item irInstruction, first u64, second u64) u64 {
     if item.memory return all
     match item.operation {
         Copy: if item.left == 0 { item.literal } else { first }
-        Load: if (item.other & 8) != 0 { 1 } else { if item.real || item.signed || item.width >= 8 { all } else {
-                (irBit() << (item.width * 8)) - 1
-            } }
+        Load: if (item.other & 8) != 0 { 1 } else { if (item.other & irCountMark()) != 0 { irMostCounted() } else { if item.real || item.signed || item.width >= 8 { all } else {
+                    (irBit() << (item.width * 8)) - 1
+                } } }
         Set: if item.real { all } else { 1 }
         Extend: irMostExtended(item, first, all)
         And: {
@@ -85,7 +91,10 @@ fn irMostGiven(item irInstruction, first u64, second u64) u64 {
             if item.right != 0 || item.literal > 63 { left } else { left >> item.literal }
         }
         Choose: {
-            if first > second { first } else { second }
+            const most = if first > second { first } else { second }
+            if (item.other & irCountMark()) != 0 && most > irMostCounted() { irMostCounted() } else {
+                most
+            }
         }
         Bits: irMostBits(item, all)
         Lanes: if irGivesSigns(item) { (irBit() << irSignCount(item)) - 1 } else { all }
@@ -143,6 +152,14 @@ fn irFindLimits(&unit irUnit) irLimits {
         // What arrives from outside can be anything, and a float is no number here.
         if written.at(i) == 0 || unit.isReal(i) { limits.most.set(i, irAllOnes(true)) }
         i += 1
+    }
+    i = 0
+    while i < unit.parameters.len() {
+        const value = unit.parameters.at(i)
+        i += 1
+        if value.counts && value.register != 0 && !unit.foreign {
+            limits.most.set(value.register, irMostCounted())
+        }
     }
     // When each register grew last. What reads only older numbers says the same again.
     var grew = zeroWords(unit.registers + 1)
@@ -234,6 +251,7 @@ fn irNeverFails(item irInstruction, first u64, second u64) bool {
         Add: right <= limit && left <= limit - right
         Multiply: right == 0 || left <= limit / right
         Check: item.right == 0 && (item.trap == 0x87 && left <= right ||
+            item.trap == 0x85 && left == 0 && right == 0 ||
             item.trap == 0x83 && left < right)
         _: false
     }

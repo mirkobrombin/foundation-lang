@@ -404,6 +404,24 @@ fn irShift(
     if !up || proof.fits return .Some(shifted)
     // A single bit stays inside every unsigned word.
     if !signed && value.register == 0 && value.literal <= 1 return .Some(shifted)
+    if !signed && count.register == 0 {
+        // The bits that leave the word must be zeros.
+        const lost = b.define(irInstruction {
+            operation = .ShiftRight
+            wide = wide
+            left = left.register
+            literal = (if wide { 64 } else { 32 }) - count.literal
+        })
+        const site = b.site(span, firIntegerOverflow(kind))
+        b.emit(irInstruction {
+            operation = .Check
+            wide = wide
+            left = lost.register
+            trap = 0x85
+            site = site
+        })
+        return .Some(irCheckNarrow(&b, kind, shifted, span))
+    }
     // Shifting back must reproduce the original operand.
     const restored = b.define(irInstruction {
         operation = .ShiftRight

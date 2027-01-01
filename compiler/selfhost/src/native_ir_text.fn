@@ -24,11 +24,52 @@ fn irTextInside(&b irBuilder, marks irValue) irValue {
     b.define(irInstruction { operation = .And left = last.register literal = 127 })
 }
 
+/// The length that the marks hold when the bytes are in the value. It is negative otherwise.
+/// Their last byte is the length with a bit above it, so one subtraction tells both.
+fn irTextHeld(&b irBuilder, marks irValue) irValue {
+    const last = b.define(irInstruction {
+        operation = .ShiftRight
+        left = marks.register
+        literal = 56
+    })
+    b.define(irInstruction { operation = .Subtract left = last.register literal = 128 })
+}
+
+fn irTextCount(&b irBuilder, held irValue, outside irValue) irValue {
+    b.define(irInstruction {
+        operation = .Choose
+        condition = 0x8d
+        left = held.register
+        right = outside.register
+        index = held.register
+        other = irCountMark()
+    })
+}
+
 fn irTextLength(&b irBuilder, place irMemory) irValue {
     const marks = irTextMarks(&b, place)
-    const inside = irTextInside(&b, marks)
     const outside = irLoad(&b, irShifted(place, 8), .U64)
-    irTextChoice(&b, marks, inside, outside)
+    const held = irTextHeld(&b, marks)
+    irTextCount(&b, held, outside)
+}
+
+/// Where the bytes of a String are and how many, in two registers.
+fn irTextBytes(&b irBuilder, place irMemory, pair u64) void {
+    const marks = irTextMarks(&b, place)
+    const inside = irPlainAddress(&b, place)
+    const count = irLoad(&b, irShifted(place, 8), .U64)
+    const outside = irLoad(&b, place, .U64)
+    const held = irTextHeld(&b, marks)
+    const data = b.define(irInstruction {
+        operation = .Choose
+        condition = 0x8d
+        left = inside.register
+        right = outside.register
+        index = held.register
+    })
+    const length = irTextCount(&b, held, count)
+    b.move(pair, data)
+    b.move(pair + 1, length)
 }
 
 /// The address of the first byte.
@@ -84,15 +125,7 @@ fn irNativeTexts(
         const place = irTextLoan(passed) else { continue }
         const home = irHoldPlace(&b, place)
         if read {
-            const room = b.claim(24)
-            const marks = irTextMarks(&b, home)
-            const inside = irTextInside(&b, marks)
-            const address = irPlainAddress(&b, home)
-            irStore(&b, room, 8, address)
-            irStore(&b, irShifted(room, 8), 8, inside)
-            irStore(&b, irShifted(room, 16), 8, irValue {})
-            const named = irPlainAddress(&b, room)
-            const chosen = b.hold(irTextChoice(&b, marks, named, address))
+            const chosen = irNativeText(&b, home)
             passed.argument = .Loan(.Memory(irBehind(chosen)))
             irWritePassed(&values, slot, passed)
         } else {
@@ -103,6 +136,31 @@ fn irNativeTexts(
         }
     }
     edits
+}
+
+/// Where C finds the data and the length of a String. The value itself begins with them unless its
+/// bytes are inside of it, and only then they are written somewhere else.
+fn irNativeText(&b irBuilder, home irMemory) irValue {
+    const room = b.claim(24)
+    const marks = irTextMarks(&b, home)
+    // The move below must not take the register over, because the short form needs it too.
+    const address = irValue { register = irPlainAddress(&b, home).register }
+    const chosen = b.temporary()
+    b.move(chosen.register, address)
+    const weight = b.weight
+    const short = b.reserve(weight / 2, false)
+    const done = b.reserve(weight, false)
+    irBranch(&b, irComparison { condition = 0x8c wide = true left = marks right = irValue {} },
+        short, done)
+    b.begin(short)
+    const inside = irTextInside(&b, marks)
+    irStore(&b, room, 8, address)
+    irStore(&b, irShifted(room, 8), 8, inside)
+    irStore(&b, irShifted(room, 16), 8, irValue {})
+    b.move(chosen.register, irPlainAddress(&b, room))
+    b.jump(done)
+    b.begin(done)
+    chosen
 }
 
 fn irWritePassed(&values arena<irPassed>, index u64, passed irPassed) void {

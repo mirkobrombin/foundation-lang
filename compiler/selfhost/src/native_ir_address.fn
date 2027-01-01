@@ -416,3 +416,33 @@ fn irFoldLongLoads(&unit irUnit, &readers wordTable, block irBlock) void {
         unit.instructions.set(from, irInstruction { operation = .Empty })
     }
 }
+
+/// A load that only serves its last bytes reads no more than those. The bits that a shift drops
+/// need no register then.
+fn irFoldHighLoads(&unit irUnit, &readers wordTable, block irBlock) void {
+    const shift = irOperationCode(.ShiftRight)
+    var at = block.start
+    while at < block.end {
+        const place = at
+        at += 1
+        if unit.instructions.code(place) != shift continue
+        const item = irReadInstruction(&unit, place)
+        const steps = item.literal
+        if item.signed || !item.wide || item.right != 0 || item.memory || item.trap != 0 ||
+            steps != 32 && steps != 48 && steps != 56 continue
+        const from = irLoadedFor(&unit, &readers, block, place, item.left, 8, false) else {
+            continue
+        }
+        var load = irReadInstruction(&unit, from)
+        if load.remainder || load.width != 8 continue
+        load.target = item.target
+        load.displacement = irDisplace(load.displacement, steps / 8)
+        load.width = 8 - steps / 8
+        load.wide = false
+        load.other = 0
+        load.spot = item.spot
+        load.site = item.site
+        unit.instructions.set(place, load)
+        unit.instructions.set(from, irInstruction { operation = .Empty })
+    }
+}

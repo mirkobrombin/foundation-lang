@@ -309,8 +309,15 @@ fn irLend(
         return .Some(passed)
     }
     b.passing = irPassesOn(&function, source)
+    const code = irMadeClosure(&function, source)
+    b.lending = code != 0
     const slot = irOwedValue(&b, &machine, &program, &function, source) else { return .None }
+    b.lending = false
     b.passing = false
+    if code != 0 && slot.frame {
+        discard b.made.add(slot.displacement)
+        discard b.made.add(code)
+    }
     const place irPlace = .Memory(slot)
     passed.argument = .Loan(if target.kind == .Own { place } else { irOpened(&b, place, &held) })
     .Some(passed)
@@ -419,6 +426,77 @@ fn irTakenPlace(&b irBuilder, &function firFunction, id u64) Option<irMemory> {
     }
 }
 
+/// Whether a place lies where a pointer of the caller leads, which is never this frame.
+fn irFromParameter(&b irBuilder, place irMemory) bool {
+    const register = place.base.register
+    var i u64 = 0
+    while register != 0 && i < b.unit.parameters.len() {
+        if b.unit.parameters.at(i).register == register return true
+        i += 1
+    }
+    false
+}
+
+/// Whether the local that an argument moves away is among those that end behind the call.
+fn irEndsLocal(&function firFunction, id u64, &ending wordTable) bool {
+    const local = match nativeOperand(&function, id) {
+        Move(item): item.local
+        _: { return true }
+    }
+    var i u64 = 0
+    while i < ending.len() {
+        if ending.at(i) == local return true
+        i += 1
+    }
+    false
+}
+
+/// The slot of a local that the last argument with an effect moves away and that something may
+/// release later. The call takes the value from there, and afterwards the slot is cleared. The
+/// result must not lie in it.
+fn irLeftPlace(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    &result semanticType,
+    sink irSink
+) Option<irPassed> {
+    const local = match nativeOperand(&function, id) {
+        Move(item): item.local
+        _: { return .None }
+    }
+    if !irReleased(&b, local) || irPinned(&b, local) return .None
+    const address = match b.binding(local) {
+        Place(found): found
+        _: { return .None }
+    }
+    if !address.frame || address.index.register != 0 return .None
+    var type = cExpressionTypeAt(&function, id)
+    const storage = match irCarrierOf(&machine, &program, &type) {
+        Memory(found): found
+        _: { return .None }
+    }
+    match sink {
+        Memory(place): match irCarrierOf(&machine, &program, &result) {
+            Memory(found): {
+                const apart = if place.frame { !irShareBytes(
+                        place.displacement, found.stride, address.displacement, storage.stride)
+                } else { irFromParameter(&b, place) }
+                if !apart return .None
+            }
+            _: { return .None }
+        }
+        _: {}
+    }
+    .Some(irPassed {
+        argument = .Memory(address)
+        storage = storage
+        string = type.kind == .StringValue
+    })
+}
+
 /// Until the call, an exit from a later argument releases this one.
 fn irOweTransfer(
     &b irBuilder,
@@ -456,6 +534,31 @@ fn irWorthInlining(&b irBuilder, &callee firFunction) bool {
     !b.cold && (length < 1500 || b.loop != 0)
 }
 
+/// Whether a copy that saves one call and brings others is worth its room. Short ones are. Longer
+/// ones have to repeat, and all of them together add at most what the function has itself.
+fn irWorthCopy(
+    &b irBuilder,
+    &machine nativeMachine,
+    &callee firFunction,
+    id u64,
+    level u64
+) bool {
+    const size = callee.expressions.len()
+    if level <= irMovedLevels() || size <= 12 return true
+    const judged = irJudged(&machine, id, level)
+    // What asks for memory behind a condition makes room for more, which happens now and then.
+    if (judged & 8) != 0 && b.depth != 0 && b.weight < b.around && irKeepsCalls(&machine) return false
+    if (judged & 4) == 0 {
+        return b.depth == 0 || !irKeepsCalls(&machine) || !b.cold && size <= b.weight * 2
+    }
+    // Inside another copy, what lies behind a condition is mostly the rare way.
+    const share u64 = if b.depth == 0 { 1 } else { 4 }
+    if b.cold || b.loop == 0 || size * share > b.weight ||
+        b.copied + size > b.written + 240 return false
+    b.copied += size
+    true
+}
+
 /// The level of a callee that is lowered in place, or zero for a call. Accepting an
 /// inlined body accepted every call in it, and calls written in the function itself
 /// share one answer per callee.
@@ -466,13 +569,22 @@ fn irInlines(
     id u64,
     &callee firFunction
 ) u64 {
-    if b.depth != 0 return irInlineLevel(&program, id, b.level)
+    if b.depth != 0 {
+        const inner = irInlineLevel(&program, id, b.level)
+        if b.unit.instructions.len() < 6000 &&
+            irInlinable(&machine, &program, id, &callee, inner) &&
+            irWorthCopy(&b, &machine, &callee, id, inner) return inner
+        return 0
+    }
     if !irWorthInlining(&b, &callee) return 0
     const copied = irMovedLevels() + 1
     var i u64 = 0
     while i < b.judged.len() {
         const known = cU64At(&b.judged, i)
-        if known / 2 == id return if known % 2 == 1 { copied } else { 0 }
+        if known / 2 == id {
+            const again = known % 2 == 1 && irWorthCopy(&b, &machine, &callee, id, copied)
+            return if again { copied } else { 0 }
+        }
         i += 1
     }
     var accepted = irInlinable(&machine, &program, id, &callee, copied)
@@ -481,7 +593,7 @@ fn irInlines(
         if accepted { b.met = machine.compiled }
     }
     discard b.judged.add(id * 2 + (if accepted { 1 } else { 0 }))
-    if accepted return copied
+    if accepted return if irWorthCopy(&b, &machine, &callee, id, copied) { copied } else { 0 }
     if b.loop == 0 || b.unit.registers > irSplitLimit() || program.shared.at(id) return 0
     // The body moves to its only caller once. The same call lowered again enters it.
     if !irInlinable(&machine, &program, id, &callee, 1) return 0
@@ -495,6 +607,25 @@ fn irRefuseInline(&b irBuilder, id u64) void {
         if cU64At(&b.judged, i) / 2 == id { b.judged.set(i, id * 2) }
         i += 1
     }
+}
+
+/// One more than the closure with captures that an expression makes, or zero.
+fn irMadeClosure(&function firFunction, id u64) u64 {
+    match nativeOperand(&function, id) {
+        Closure(item): if item.captures.len() == 0 { 0 } else { item.function + 1 }
+        _: 0
+    }
+}
+
+/// One more than the closure that a call lends from a place of the frame, or zero.
+fn irLentClosure(&b irBuilder, place irMemory) u64 {
+    if !place.frame || place.index.register != 0 return 0
+    var i = b.made.len()
+    while i > 0 {
+        i -= 2
+        if b.made.at(i) == place.displacement return b.made.at(i + 1)
+    }
+    0
 }
 
 /// Whether an argument lends a function that captured nothing.
@@ -563,9 +694,18 @@ fn irInvoke(
     span sourceSpan
 ) Option<irValue> {
     const mark = b.pending.len()
+    const made = b.made.len()
+    if b.depth == 0 { b.written = function.expressions.len() }
     const passing = replace b.passing with false
     const purpose = replace b.purpose with .Enter
     const count = call.arguments.len()
+    const leaves = count != 0 && b.leaves != 0 && b.leavesDepth == b.depth &&
+        b.leaves == cU64At(&call.arguments, 0) + 1
+    var ending = newWordTable()
+    if leaves {
+        b.leaves = 0
+        ending = replace b.ending with newWordTable()
+    }
     if call.typeArguments.len() != 0 || count > irArgumentLimit() return .None
     var quiet = count
     while quiet > 0 {
@@ -578,6 +718,8 @@ fn irInvoke(
         discard values.add(irPassed { argument = .Word(irValue {}) })
         i += 1
     }
+    const enters = match purpose { Enter: true _: false }
+    var left = newArena<irPassed>()
     i = 0
     while i < count {
         const id = cU64At(&call.arguments, i)
@@ -587,6 +729,18 @@ fn irInvoke(
         const last = i + 1 >= quiet
         const unused = cCallKindFunction(call.kind) && irLendsNothing(&function, id) &&
             irIgnores(&program, call.function, parameter)
+        if last && enters && !(parameter == 0 && cCallKindContract(call.kind)) {
+            match irLeftPlace(&b, &machine, &program, &function, id, &type, sink) {
+                Some(place): {
+                    setArenaValue<irPassed>(&values, parameter, place)
+                    const again = !leaves || irEndsLocal(&function, id, &ending)
+                    if again { discard left.add(place) }
+                    i += 1
+                    continue
+                }
+                None: {}
+            }
+        }
         const lowered = if parameter == 0 && cCallKindContract(call.kind) {
             irReceiver(&b, &machine, &program, &function, &call, id)
         } else {
@@ -614,6 +768,16 @@ fn irInvoke(
         }
     }
     const value = result else { return .None }
+    b.made.shrink(made)
+    i = 0
+    while b.open && i < left.len() {
+        const passed = irReadPassed(&left, i)
+        i += 1
+        match passed.argument {
+            Memory(address): { irClearBytes(&b, address, passed.storage.stride) }
+            _: {}
+        }
+    }
     if passing && b.open return .Some(value)
     const place = replace b.place with span
     const settled = if type.kind == .Void { irSettleOwed(&b, &machine, mark) } else {
@@ -650,6 +814,7 @@ fn irCallFunction(
         React: {
             return irAwaitNative(&b, &machine, &program, id, true, &values, &type, sink, span)
         }
+        Fuse: { return irFuseTask(&b, &machine, &program, id, &values, &type, sink, span) }
     }
     match irMethodCall(&b, &machine, &program, id, &values, sink) {
         Some(value): { return .Some(value) }
@@ -684,7 +849,8 @@ fn irCallBody(
     var entry = irCall { function = id leaf = leaf }
     const selected = program.functions.take(id) else {
         // The slot of a function being compiled is empty, so this call recurs.
-        if b.scope != 0 && (b.depth != 1 || machine.unfolds != id + 1) return .None
+        if b.scope != 0 && (b.depth != 1 || machine.unfolds != id + 1) &&
+            !irKeepsCalls(&machine) return .None
         if b.scope == 0 {
             const found = irUnfold(&b, &machine, &program, id, &values, &type, sink, span)
             if irValuePresent(found) return found
@@ -713,10 +879,12 @@ fn irCallBody(
         const mark = irMark(&b)
         discard b.unit.inlined.add(id)
         const outer = replace b.level with level
+        const around = replace b.around with b.weight
         if mark.depth == 0 { machine.unfolds = b.met }
         result = irInlineCall(&b, &machine, &program, &callee, id, &values, &type, sink, span)
         if mark.depth == 0 { machine.unfolds = 0 }
         b.level = outer
+        b.around = around
         inlined = irValuePresent(result)
         // A body that moves here must not cost the loops their own registers.
         if level <= irMovedLevels() && b.unit.registers > irSplitLimit() && mark.depth == 0 &&
@@ -737,7 +905,7 @@ fn irCallBody(
     }
     program.functions.restore(id, $callee)
     if inlined return result
-    if !known || (b.scope != 0 && body) return .None
+    if !known || (b.scope != 0 && body && !irKeepsCalls(&machine)) return .None
     if foreign {
         if fixed > values.len() return .None
         irPromote(&b, &values, fixed)
@@ -832,8 +1000,10 @@ fn irUnfold(
     if irWorthInlining(&b, &twin) && irAcceptedFunction(&machine, &program, &twin, level) {
         const mark = irMark(&b)
         const outer = replace b.level with level
+        const around = replace b.around with b.weight
         result = irInlineCall(&b, &machine, &program, &twin, id, &values, &type, sink, span)
         b.level = outer
+        b.around = around
         if !irValuePresent(result) { irRewind(&b, mark) }
     }
     machine.unfolds = 0
