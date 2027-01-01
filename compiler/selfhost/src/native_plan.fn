@@ -298,7 +298,8 @@ fn nativeOpenPlans(
     cache.plans.keys = copyStringArena(&program.planKeys)
     compilerReportTime(tick, "  plan keys")
     tick = compilerTimingStamp(tick != 0)
-    nativeReadPlans(cache.directory, &cache.plans)
+    const directory = text.Copy(cache.directory)
+    nativeReadPlans(directory, &cache.plans)
     compilerReportTime(tick, "  plan reading")
     machine.cache = .Some(cache)
 }
@@ -320,7 +321,8 @@ fn nativeReadPlans(directory String, &plans nativePlans) void {
     var i u64 = 0
     while i < count {
         const plan = nativeReadPlan(&reader, payload) else { return }
-        discard insertSemanticSymbol(&plans.lookup, plan.key, plans.entries.len())
+        const place = plans.entries.len()
+        discard insertSemanticSymbol(&plans.lookup, plan.key, place)
         discard plans.entries.add($plan)
         i += 1
     }

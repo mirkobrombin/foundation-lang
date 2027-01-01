@@ -1411,15 +1411,23 @@ fn appendGeneratedProjectLinked(
     if arenaContainsString(&state.seen, generatedPath) return false
     const firstFile = state.files.len()
     const start = state.inputs.len()
-    addProjectInputOverlay(
-        &state.inputs, &state.seen, generatedPath, generatedDisplayPath, contents)
+    var inputs = replace state.inputs with newArena<projectInputFile>()
+    var seen = replace state.seen with newArena<String>()
+    addProjectInputOverlay(&inputs, &seen, generatedPath, generatedDisplayPath, contents)
     const sourceStart = loaded.sources.len()
+    const sdkRoot = text.Copy(state.sdkRoot)
+    const packaged = state.packaged
     parseProjectInputs(
-        &state.inputs, &state.seen, state.sdkRoot, state.packaged, target, &overlays,
+        &inputs, &seen, sdkRoot, packaged, target, &overlays,
         &loaded, &state.files, &postponed, start, sourceStart, &trial)
-    if trial.hasErrors() return false
+    discard replace state.seen with seen
+    var checked = state.checked
     // A deferred prelude file already has a source slot. Bringing it back would duplicate it.
-    if requirePrelude(&state.deferred, &loaded.sources, &state.checked, &state.inputs) return false
+    const missing = !trial.hasErrors() &&
+        requirePrelude(&state.deferred, &loaded.sources, &checked, &inputs)
+    state.checked = checked
+    discard replace state.inputs with inputs
+    if missing || trial.hasErrors() return false
     var graphFiles = projectGraphFiles(&loaded, &state, firstFile)
     rejectProjectCycles(&graphFiles, &trial)
     if trial.hasErrors() return false

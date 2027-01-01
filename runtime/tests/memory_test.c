@@ -21,9 +21,10 @@
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define FDN_TEST_SANITIZED 1
 #endif
-#if defined(__linux__) && defined(__GLIBC__) && __GLIBC_PREREQ(2, 34) && \
-    UINTPTR_MAX > 0xffffffffU && !defined(FDN_TEST_SANITIZED)
+#if defined(__linux__) && defined(__GLIBC__)
+#if __GLIBC_PREREQ(2, 34) && UINTPTR_MAX > 0xffffffffU && !defined(FDN_TEST_SANITIZED)
 #define FDN_TEST_FIELD_REST 1
+#endif
 #endif
 
 #define REQUIRE(condition) \
