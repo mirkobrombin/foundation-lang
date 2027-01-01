@@ -179,9 +179,7 @@ fn irFoldIndex(&constants irConstants, &item irInstruction) bool {
 fn irFoldChoice(&constants irConstants, &item irInstruction) bool {
     if !constants.has(item.index) return false
     const tested = constants.values.at(item.index)
-    // The sign of a word decides an order, not whether it is zero.
-    if tested > 0x7fffffff && item.condition != 0x84 && item.condition != 0x85 return false
-    const holds = irCompares(item.condition, tested, 0) else { return false }
+    const holds = irDecides(item.condition, true, tested, 0) else { return false }
     const source = if holds { item.left } else { item.right }
     if source == 0 || constants.has(source) {
         const value = if source == 0 { item.literal } else { constants.values.at(source) }
@@ -377,7 +375,9 @@ fn irWorkOut(&item irInstruction, left u64, right u64) bool {
         }
         None: {}
     }
-    if left > 0x7fffffff || right > 0x7fffffff return false
+    const large = left > 0x7fffffff || right > 0x7fffffff
+    const decides = match item.operation { Check: true Branch: true Set: true _: false }
+    if large && !decides return false
     const value u64 = match item.operation {
         Add: left + right
         Subtract: {
@@ -397,13 +397,13 @@ fn irWorkOut(&item irInstruction, left u64, right u64) bool {
             left >> right
         }
         Check: {
-            const fails = irCompares(item.trap, left, right) else { return false }
+            const fails = irDecides(item.trap, item.wide, left, right) else { return false }
             if fails return false
             item = irInstruction { operation = .Empty }
             return true
         }
         Branch: {
-            const holds = irCompares(item.condition, left, right) else { return false }
+            const holds = irDecides(item.condition, item.wide, left, right) else { return false }
             item = irInstruction {
                 operation = .Jump
                 taken = if holds { item.taken } else { item.other }
@@ -413,7 +413,7 @@ fn irWorkOut(&item irInstruction, left u64, right u64) bool {
             return true
         }
         Set: {
-            const holds = irCompares(item.condition, left, right) else { return false }
+            const holds = irDecides(item.condition, item.wide, left, right) else { return false }
             if holds { 1 } else { 0 }
         }
         _: { return false }
@@ -427,6 +427,14 @@ fn irWorkOut(&item irInstruction, left u64, right u64) bool {
 fn irWorkOutLong(&item irInstruction, left u64, right u64) Option<u64> {
     if !item.wide || item.memory || item.index != 0 || item.signed && item.trap != 0 return .None
     const most = irAllOnes(true)
+    // Without a check a word goes around at its limits.
+    if item.trap == 0 {
+        match item.operation {
+            Add: { return .Some(if left <= most - right { left + right } else { left - (most - right) - 1 }) }
+            Subtract: { return .Some(if left >= right { left - right } else { most - (right - left) + 1 }) }
+            _: {}
+        }
+    }
     match item.operation {
         And: .Some(left & right)
         Or: .Some(left | right)
@@ -437,6 +445,17 @@ fn irWorkOutLong(&item irInstruction, left u64, right u64) Option<u64> {
         ShiftLeft: if right < 64 && left <= most >> right { .Some(left << right) } else { .None }
         _: .None
     }
+}
+
+/// The outcome of a condition for two literals. Those of half a word have to stay clear of their
+/// sign.
+fn irDecides(condition u64, wide bool, left u64, right u64) Option<bool> {
+    const large = left > 0x7fffffff || right > 0x7fffffff
+    if large && !wide return .None
+    if condition % 16 < 12 return irCompares(condition, left, right)
+    // An order with a sign is the one without it once the highest bits are turned.
+    const sign = irBit() << 63
+    irCompares(condition, left ^ sign, right ^ sign)
 }
 
 /// The outcome of a condition for two literals that no sign bit touches.
