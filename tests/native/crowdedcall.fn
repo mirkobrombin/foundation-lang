@@ -1,0 +1,30 @@
+package main
+
+// A call whose values need more of the stack than the short note of its place can tell.
+
+struct wide {
+    Words [600]u64
+    Last u64
+}
+
+fn filled(seed u64) wide {
+    var w = wide { Words = [0; 600] Last = seed }
+    var i usize = 0
+    while i < 600 {
+        w.Words[i] = seed + 1
+        i += 1
+    }
+    w
+}
+
+fn total(w wide, depth u64) u64 {
+    if depth == 0 { panic("deep enough") }
+    var sum = w.Last
+    for word in w.Words { sum += word }
+    sum + total(w, depth - 1)
+}
+
+fn main() i32 {
+    print(f"${total(filled(1), 3)}")
+    0
+}

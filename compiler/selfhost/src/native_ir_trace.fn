@@ -113,7 +113,7 @@ fn irReleases(call irCall) bool {
 fn irSilent(&unit irUnit, instruction irInstruction) bool {
     if unit.arm || unit.library || unit.resident || !unit.traced return false
     const call = irReadCall(&unit, instruction.call)
-    if call.leaf || call.symbol != 0 || call.shared return false
+    if call.leaf || call.symbol != 0 || call.shared || irCrowds(call) return false
     if call.foreign && !call.valued return false
     if !irReleases(call) && !match call.entry { Function: true Code: unit.alone _: false } {
         return false

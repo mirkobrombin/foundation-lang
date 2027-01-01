@@ -1478,6 +1478,14 @@ if(NOT status STREQUAL "1" OR output OR
    NOT diagnostic MATCHES "foundation panic: échec.*main[.]check .*main[.]main ")
     message(FATAL_ERROR "incorrect explicit panic: ${diagnostic}")
 endif()
+check_status(0 "${COMPILER}" emit-native "${cases}/crowdedcall.fn" -o main.o)
+check_status(0 ${link} main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE diagnostic OUTPUT_VARIABLE output TIMEOUT 10)
+if(NOT status STREQUAL "1" OR output OR
+   NOT diagnostic MATCHES "foundation panic: deep enough.*main[.]total .*main[.]total .*main[.]main ")
+    message(FATAL_ERROR "incorrect trace through a call with much on the stack: ${diagnostic}")
+endif()
 check_native_program(control 34 "résultat\n")
 check_native_program(effect 7 "side effect\n")
 
