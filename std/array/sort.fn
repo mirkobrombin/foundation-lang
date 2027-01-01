@@ -1,5 +1,6 @@
 package std.array
 
+import std.bits
 import std.memory
 
 // Puts values in ascending order. Values that compare equal keep their order. The comparison
@@ -73,17 +74,159 @@ fn mergeRuns<T>(
     unsafe {
         copyMemory(pointerCast<*void>(spare), pointerCast<*void>(items + low),
             kept * sizeOf<T>())
+        // Which side comes next is hard to guess, so it picks an address and not a path.
         while left < kept && right < high {
-            if compare(*(spare + left), *(items + right)) <= 0 {
-                moveInto(items + slot, moveFrom(spare + left))
-                left += 1
-            } else {
-                moveInto(items + slot, moveFrom(items + right))
-                right += 1
-            }
+            const later = compare(*(spare + left), *(items + right)) > 0
+            const source = if later { items + right } else { spare + left }
+            const taken usize = if later { 1 } else { 0 }
+            moveInto(items + slot, moveFrom(source))
+            right += taken
+            left += 1 - taken
             slot += 1
         }
         copyMemory(pointerCast<*void>(items + slot), pointerCast<*void>(spare + left),
             (kept - left) * sizeOf<T>())
     }
+}
+
+struct sortKey {
+    key u64
+    index usize
+}
+
+// Puts values in ascending order of a number that key gives for each one. Values with the same
+// number keep their order. The key is asked once for each value. This is the faster way to sort
+// by a number: it finds the places without comparing the values.
+fn SortBy<T>(&values [T], key fn(T) u64) void {
+    const count = len(values)
+    if count < 2 return
+    const first = key(values[0])
+    var low = first
+    var high = first
+    // SAFETY: allocation: the blocks hold count keys and count values and are released with the
+    // sizes they were given. Every key is written before it is read.
+    unsafe {
+        const size = count * sizeOf<sortKey>()
+        const block = memory.Allocate(size)
+        if isNull(block) { panic("out of memory") }
+        const keys = pointerCast<*sortKey>(block)
+        *keys = sortKey { key = first index = 0 }
+        var i usize = 1
+        while i < count {
+            const found = key(values[i])
+            *(keys + i) = sortKey { key = found index = i }
+            low = if found < low { found } else { low }
+            high = if found > high { found } else { high }
+            i += 1
+        }
+        if low != high {
+            const room = count * sizeOf<T>()
+            const spare = memory.Allocate(room)
+            if isNull(spare) { panic("out of memory") }
+            copyMemory(spare, pointerCast<*void>(values.pointer), room)
+            placeByKey(values.pointer, pointerCast<*T>(spare), keys, count, low, high)
+            memory.Release(spare, room)
+        }
+        memory.Release(block, size)
+    }
+}
+
+// Spreads the values over their places, a few bits of the key at a time, lowest bits first.
+fn placeByKey<T>(
+    items *T,
+    spare *T,
+    keys *sortKey,
+    count usize,
+    low u64,
+    high u64
+) void {
+    const word u64 = 64
+    const one u64 = 1
+    const bitCount = word - bits.LeadingZeros(high - low)
+    const most u64 = if count < 4096 { 8 } else { 12 }
+    const passes = (bitCount + most - 1) / most
+    const width = (bitCount + passes - 1) / passes
+    const mask = (one << width) - 1
+    const size = count * sizeOf<sortKey>()
+    // SAFETY: bounds: the starts come from the same keys that are placed, so each key gets a
+    // slot of its own below count. An index is the position of its value in the spare block.
+    unsafe {
+        const block = if passes > 1 { memory.Allocate(size) } else { pointerCast<*void>(keys) }
+        if isNull(block) { panic("out of memory") }
+        const room = usize.From(mask + 1)
+        const table = room * sizeOf<usize>()
+        const starts = memory.Allocate(table)
+        if isNull(starts) { panic("out of memory") }
+        const places = pointerCast<*usize>(starts)
+        var from = keys
+        var to = pointerCast<*sortKey>(block)
+        var pass u64 = 0
+        while pass < passes {
+            const shift = pass * width
+            countKeys(places, room, from, count, low, shift, mask)
+            pass += 1
+            var i usize = 0
+            if pass == passes {
+                while i < count {
+                    const entry = *(from + i)
+                    const place = places + keyBits(entry, low, shift, mask)
+                    moveInto(items + *place, moveFrom(spare + entry.index))
+                    *place += 1
+                    i += 1
+                }
+            } else {
+                while i < count {
+                    const entry = *(from + i)
+                    const place = places + keyBits(entry, low, shift, mask)
+                    *(to + *place) = entry
+                    *place += 1
+                    i += 1
+                }
+                const filled = to
+                to = from
+                from = filled
+            }
+        }
+        memory.Release(starts, table)
+        if passes > 1 { memory.Release(block, size) }
+    }
+}
+
+// Where the keys with each value of the chosen bits start.
+fn countKeys(
+    places *usize,
+    room usize,
+    keys *sortKey,
+    count usize,
+    low u64,
+    shift u64,
+    mask u64
+) void {
+    // SAFETY: bounds: the mask keeps every position below the number of starts.
+    unsafe {
+        var i usize = 0
+        while i < room {
+            *(places + i) = 0
+            i += 1
+        }
+        i = 0
+        while i < count {
+            *(places + keyBits(*(keys + i), low, shift, mask)) += 1
+            i += 1
+        }
+        var next usize = 0
+        i = 0
+        while i < room {
+            const held = *(places + i)
+            *(places + i) = next
+            next += held
+            i += 1
+        }
+    }
+}
+
+// The chosen bits of one key, as a position.
+fn keyBits(entry sortKey, low u64, shift u64, mask u64) usize {
+    const found = usize.From(((entry.key - low) >> shift) & mask)
+    found
 }

@@ -52,5 +52,36 @@ fn main() i32 {
     var few = [3, 1, 2]
     array.Sort(&few, fn(a i32, b i32) i32 { a - b })
     print(format.I32(few[0] * 100 + few[1] * 10 + few[2]))
+    print(format.I32(sortedBy(1, 9) + sortedBy(7, 20) + sortedBy(3000, 30) + sortedBy(6000, 12) +
+            sortedBy(6000, 40) + sortedBy(5000, 62) + sortedBy(200, 62) + sortedBy(500, 0)))
     0
+}
+
+struct mark {
+    key u64
+    order usize
+    name String
+}
+
+// How many neighbours are out of order after a sort by the lowest bits of a number.
+fn sortedBy(count usize, width u64) i32 {
+    var marks = array.New<mark>()
+    var seed u64 = 1
+    for order in 0..count {
+        const upper = seed * 1103515245 % 2147483648 + 12345 & 2147483647
+        seed = upper * 1103515245 % 2147483648 + 12345 & 2147483647
+        const key = (upper << 31 | seed) >> (62 - width)
+        marks.Push(mark { key = key order = order name = format.U64(key) })
+    }
+    array.SortBy(&marks, fn(a mark) u64 { a.key })
+    var wrong i32 = if len(marks) == count { 0 } else { 1 }
+    var at usize = 1
+    while at < len(marks) {
+        const before = marks[at - 1].key
+        const here = marks[at].key
+        if before > here || before == here && marks[at - 1].order > marks[at].order { wrong += 1 }
+        if marks[at].name != format.U64(here) { wrong += 1 }
+        at += 1
+    }
+    wrong
 }
