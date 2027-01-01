@@ -1882,12 +1882,14 @@ static FDN_ALWAYS_INLINE size_t fdn_field_kind(const void *value) {
 }
 
 /* A crash report writes every page that a mapping could hold, also the ones that nothing touched,
-   so only the part of the range that is in use belongs to it. The part at least doubles. */
+   so only the part of the range that is in use belongs to it. The part at least doubles, and it
+   ends where a huge page does, which could not lie on both sides. */
 static void fdn_field_show(uintptr_t base, uintptr_t end) {
 #if defined(MADV_DODUMP)
     uintptr_t shown = atomic_load_explicit(&fdn_field_shown, memory_order_relaxed);
     while (end > shown) {
-        uintptr_t next = end < ((uintptr_t)1 << 20) ? (uintptr_t)1 << 20 : end * 2U;
+        const uintptr_t huge = (uintptr_t)1 << 21;
+        uintptr_t next = ((base + end * 2U + huge - 1U) & ~(huge - 1U)) - base;
         if (next > FDN_FIELD_BYTES) next = FDN_FIELD_BYTES;
         if (atomic_compare_exchange_weak_explicit(&fdn_field_shown, &shown, next,
                                                   memory_order_relaxed, memory_order_relaxed)) {
