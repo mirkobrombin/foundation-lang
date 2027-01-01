@@ -9,19 +9,26 @@ struct Ticket {
     turn u64
 }
 
+// A slot in the heap with what decides its place, so that comparing two looks nowhere else.
+struct entry {
+    // Holds the priority, shifted so that the lowest one is zero.
+    rank u64
+    // Holds the turn in which the slot was filled.
+    turn u64
+    slot usize
+}
+
 // Values that leave in the order of their priority, the lowest first. Values
 // of the same priority leave in the order they came.
 @concurrent.Transferable()
 struct Heap<T> {
     // Holds the slots as a binary heap.
-    order array.Array<u64>
+    order array.Array<entry>
     // Holds the position in the heap of each slot.
-    places array.Array<u64>
-    // Holds the priority of each slot, shifted so that the lowest one is zero.
-    ranks array.Array<u64>
+    places array.Array<usize>
     // Holds the turn in which each slot was filled, zero when it is free.
     turns array.Array<u64>
-    free array.Array<u64>
+    free array.Array<usize>
     values array.Array<Option<T>>
     turn u64
 
@@ -39,25 +46,22 @@ struct Heap<T> {
     fn Push(&self, $value T, priority i64) Ticket {
         self.turn += 1
         const turn = self.turn
-        const rank = rankOf(priority)
         const slot = match self.free.Pop() {
-            Some(used): usize.From(used)
+            Some(used): used
             None: self.widen()
         }
         self.values[slot] = .Some(value)
-        self.ranks[slot] = rank
         self.turns[slot] = turn
         const last = self.order.Len()
-        self.order.Push(u64.From(slot))
-        self.places[slot] = u64.From(last)
-        self.rise(last)
+        const added = entry { rank = rankOf(priority) turn = turn slot = slot }
+        self.order.Push(added)
+        self.rise(last, added)
         Ticket { slot = slot turn = turn }
     }
 
     fn widen(&self) usize {
         const slot = self.values.Len()
         self.values.Push(.None)
-        self.ranks.Push(0)
         self.turns.Push(0)
         self.places.Push(0)
         slot
@@ -73,9 +77,8 @@ struct Heap<T> {
     // one.
     fn Peek(self, visit fn(T, i64) void) bool {
         if self.order.Len() == 0 return false
-        const slot = usize.From(self.order[0])
-        const priority = priorityOf(self.ranks[slot])
-        show<T>(self.values[slot], priority, visit)
+        const first = self.order[0]
+        show<T>(self.values[first.slot], priorityOf(first.rank), visit)
     }
 
     // Reports whether the value of a ticket is still here.
@@ -87,16 +90,15 @@ struct Heap<T> {
     // Takes the value of a ticket out, wherever it is.
     fn Remove(&self, ticket Ticket) Option<T> {
         if !self.Has(ticket) return .None
-        const at = usize.From(self.places[ticket.slot])
-        self.take(at)
+        self.take(self.places[ticket.slot])
     }
 
     // Gives the value of a ticket another priority, and tells whether it is
     // still here.
     fn Change(&self, ticket Ticket, priority i64) bool {
         if !self.Has(ticket) return false
-        self.ranks[ticket.slot] = rankOf(priority)
-        self.settle(usize.From(self.places[ticket.slot]))
+        const moved = entry { rank = rankOf(priority) turn = ticket.turn slot = ticket.slot }
+        self.settle(self.places[ticket.slot], moved)
         true
     }
 
@@ -108,77 +110,68 @@ struct Heap<T> {
     }
 
     fn take(&self, at usize) Option<T> {
-        const slot = usize.From(self.order[at])
-        const last = self.order.Len() - 1
-        self.exchange(at, last)
-        discard self.order.Pop()
+        const slot = self.order[at].slot
+        const last = self.order.Pop() else { return .None }
         self.turns[slot] = 0
-        self.free.Push(u64.From(slot))
-        if at < last {
-            self.settle(at)
+        self.free.Push(slot)
+        if at < self.order.Len() {
+            self.settle(at, last)
         }
         replace self.values[slot] with .None
     }
 
-    // Reports whether the slot at one position leaves before another.
-    fn before(self, left usize, right usize) bool {
-        const first = usize.From(self.order[left])
-        const second = usize.From(self.order[right])
-        earlier(
-            self.ranks[first],
-            self.turns[first],
-            self.ranks[second],
-            self.turns[second]
-        )
+    fn put(&self, at usize, moved entry) void {
+        self.order[at] = moved
+        self.places[moved.slot] = at
     }
 
-    fn exchange(&self, left usize, right usize) void {
-        const first = self.order[left]
-        const second = self.order[right]
-        self.order[left] = second
-        self.order[right] = first
-        self.places[usize.From(second)] = u64.From(left)
-        self.places[usize.From(first)] = u64.From(right)
-    }
-
-    fn settle(&self, at usize) void {
-        self.rise(at)
-        self.sink(at)
-    }
-
-    fn rise(&self, from usize) void {
+    // Puts an entry at a position or above it, and moves those down that it passes.
+    fn rise(&self, from usize, moved entry) void {
         var at = from
         while at > 0 {
             const parent = (at - 1) / 2
-            if !self.before(at, parent) return
-            self.exchange(at, parent)
+            const above = self.order[parent]
+            if !before(moved, above) break
+            self.put(at, above)
             at = parent
         }
+        self.put(at, moved)
     }
 
-    fn sink(&self, from usize) void {
+    // Fills a position. The earlier ones below it move up, all the way down, and the entry rises
+    // from there. It mostly comes from the end, so it seldom rises far.
+    fn settle(&self, from usize, moved entry) void {
         const size = self.order.Len()
         var at = from
-        while at * 2 + 1 < size {
-            var child = at * 2 + 1
-            if child + 1 < size && self.before(child + 1, child) {
-                child += 1
-            }
-            if !self.before(child, at) return
-            self.exchange(at, child)
+        var child = at * 2 + 1
+        while child + 1 < size {
+            const left = self.order[child]
+            const right = self.order[child + 1]
+            const later = before(right, left)
+            self.put(at, if later { right } else { left })
+            at = if later { child + 1 } else { child }
+            child = at * 2 + 1
+        }
+        if child < size {
+            self.put(at, self.order[child])
             at = child
         }
+        self.rise(at, moved)
     }
+}
+
+// Reports whether one entry leaves before another.
+fn before(first entry, second entry) bool {
+    first.rank < second.rank || first.rank == second.rank && first.turn < second.turn
 }
 
 // Makes an empty heap.
 fn New<T>() Heap<T> {
     Heap<T> {
-        order = array.New<u64>()
-        places = array.New<u64>()
-        ranks = array.New<u64>()
+        order = array.New<entry>()
+        places = array.New<usize>()
         turns = array.New<u64>()
-        free = array.New<u64>()
+        free = array.New<usize>()
         values = array.New<Option<T>>()
         turn = 0
     }
