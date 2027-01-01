@@ -179,7 +179,8 @@ fn Detach<T>($values Array<T>) Loose<T> {
 // Moves a full block of values to one with more room. The array itself stays with its owner, so
 // adding a value never sends it away.
 fn grow<T>(items *T, had usize) block<T> {
-    const room = had * 2 + 4
+    const few usize = 4
+    const room = if had < 2 { few } else { had * 2 }
     block<T> { items = move(items, had, room) room = room }
 }
 
