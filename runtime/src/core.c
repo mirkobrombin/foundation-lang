@@ -1860,6 +1860,7 @@ typedef struct fdn_field_rest_spare {
 static _Atomic(uintptr_t) fdn_field_base = FDN_FIELD_CLOSED;
 static uint8_t *fdn_field_kinds;
 static _Atomic(uintptr_t) fdn_field_used;
+static _Atomic(uintptr_t) fdn_field_shown;
 static pthread_once_t fdn_field_once = PTHREAD_ONCE_INIT;
 static fdn_field_spare fdn_field_spares[FDN_FIELD_CLASSES];
 static fdn_field_rest_spare fdn_field_rest_spares[FDN_FIELD_CLASSES];
@@ -1880,6 +1881,28 @@ static FDN_ALWAYS_INLINE size_t fdn_field_kind(const void *value) {
     return (size_t)fdn_field_kinds[at >> FDN_FIELD_RUN_SHIFT] - 1U;
 }
 
+/* A crash report writes every page that a mapping could hold, also the ones that nothing touched,
+   so only the part of the range that is in use belongs to it. The part at least doubles. */
+static void fdn_field_show(uintptr_t base, uintptr_t end) {
+#if defined(MADV_DODUMP)
+    uintptr_t shown = atomic_load_explicit(&fdn_field_shown, memory_order_relaxed);
+    while (end > shown) {
+        uintptr_t next = end < ((uintptr_t)1 << 20) ? (uintptr_t)1 << 20 : end * 2U;
+        if (next > FDN_FIELD_BYTES) next = FDN_FIELD_BYTES;
+        if (atomic_compare_exchange_weak_explicit(&fdn_field_shown, &shown, next,
+                                                  memory_order_relaxed, memory_order_relaxed)) {
+            const int error = errno;
+            (void)madvise((void *)(base + shown), next - shown, MADV_DODUMP);
+            errno = error;
+            return;
+        }
+    }
+#else
+    (void)base;
+    (void)end;
+#endif
+}
+
 static void fdn_field_open(void) {
     /* A program that looks for misused memory has to see every block, and the range of an object
        that the process unloads would stay behind. */
@@ -1895,6 +1918,11 @@ static void fdn_field_open(void) {
         (void)munmap(kinds, FDN_FIELD_BYTES >> FDN_FIELD_RUN_SHIFT);
         return;
     }
+#if defined(MADV_DONTDUMP)
+    const int error = errno;
+    (void)madvise(range, FDN_FIELD_BYTES, MADV_DONTDUMP);
+    errno = error;
+#endif
     fdn_field_kinds = kinds;
     atomic_store_explicit(&fdn_field_base, (uintptr_t)range, memory_order_release);
 }
@@ -1940,6 +1968,9 @@ FDN_COLD_PATH static void *fdn_field_more(size_t bin, size_t stride) {
     if (at >= FDN_FIELD_BYTES) {
         atomic_store_explicit(&fdn_field_used, FDN_FIELD_BYTES, memory_order_relaxed);
         return NULL;
+    }
+    if (at + FDN_FIELD_RUN > atomic_load_explicit(&fdn_field_shown, memory_order_relaxed)) {
+        fdn_field_show(base, at + FDN_FIELD_RUN);
     }
     fdn_field_kinds[at >> FDN_FIELD_RUN_SHIFT] = (uint8_t)(bin + 1U);
     fdn_field_run *run = &fdn_field_runs[bin];

@@ -119,6 +119,47 @@ static int huge_pages(void *block) {
     return found;
 }
 
+/* A crash report holds every block, and none of the addresses that are only taken for later. */
+static int crash_report(void) {
+    enum { BLOCKS = 65536 };
+    unsigned char **blocks = malloc(BLOCKS * sizeof(*blocks));
+    REQUIRE(blocks != NULL);
+    for (size_t index = 0; index < BLOCKS; ++index) {
+        blocks[index] = foundation_runtime_memory_allocate(200);
+        REQUIRE(blocks[index] != NULL);
+        memset(blocks[index], 0x5a, 200);
+    }
+    FILE *maps = fopen("/proc/self/smaps", "r");
+    char line[4096];
+    unsigned long long start = 0, end = 0;
+    size_t lost = 0, large = 0;
+    while (maps != NULL && fgets(line, sizeof(line), maps) != NULL) {
+        unsigned long long from, to;
+        if (sscanf(line, "%llx-%llx ", &from, &to) == 2) {
+            start = from;
+            end = to;
+        }
+        if (strncmp(line, "VmFlags:", 8) != 0) continue;
+        if (strstr(line, " dd") == NULL) {
+#if !defined(FDN_TEST_SANITIZED)
+            if (end - start > (unsigned long long)4 << 30) ++large;
+#endif
+            continue;
+        }
+        for (size_t index = 0; index < BLOCKS; ++index) {
+            const uintptr_t place = (uintptr_t)blocks[index];
+            if (place + 199 >= start && place < end) ++lost;
+        }
+    }
+    if (maps != NULL) fclose(maps);
+    REQUIRE(lost == 0 && large == 0);
+    for (size_t index = 0; index < BLOCKS; ++index) {
+        foundation_runtime_memory_release(blocks[index], 200);
+    }
+    free(blocks);
+    return 0;
+}
+
 /* Large blocks ask for huge pages when they grow, or when the program says that it fills them. */
 static int huge_blocks(void) {
     const size_t size = (size_t)64 << 20;
@@ -344,6 +385,7 @@ int main(int argc, char **argv) {
 #if defined(__linux__)
     REQUIRE(large_blocks() == 0);
     REQUIRE(huge_blocks() == 0);
+    REQUIRE(crash_report() == 0);
 #endif
 #if !defined(_WIN32)
     REQUIRE(cross_threads() == 0);
