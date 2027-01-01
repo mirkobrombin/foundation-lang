@@ -1,4 +1,4 @@
-# 0071: Lists in generated JSON codecs
+# 0072: Lists in generated JSON codecs
 
 Status: accepted
 

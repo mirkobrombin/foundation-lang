@@ -627,6 +627,41 @@ int32_t foundation_runtime_net_datagram_receive(
     uint64_t handle, uint64_t limit, uint64_t deadline,
     uint64_t *bytes_handle, fdn_string *address, uint64_t *port);
 void foundation_runtime_net_datagram_close(uint64_t *handle);
+/* Takes the handle and gives three owners that may live on different threads, each closed once. One
+   thread at a time uses each of them, and a receiver has one receive at a time. A failure leaves
+   the handle with the caller. six tells whether the socket is one of IPv6. */
+int32_t foundation_runtime_net_datagram_split_controlled(uint64_t *handle, uint64_t *sender,
+                                                         uint64_t *receiver,
+                                                         uint64_t *controller, bool *six);
+/* The last of the sender and the receiver closes the socket. */
+void foundation_runtime_net_datagram_sender_close(uint64_t sender);
+void foundation_runtime_net_datagram_receiver_close(uint64_t receiver);
+void foundation_runtime_net_datagram_controller_close(uint64_t controller);
+/* Ends a receive that waits on any thread, and every later send and receive, as closed. It releases
+   the controller. */
+void foundation_runtime_net_datagram_controller_abort(uint64_t controller);
+/* A peer is an address and a port in plain numbers. An address of IPv6 has its halves in high and
+   low, one of IPv4 has all its bits in low. The functions refuse numbers that are no address. */
+/* Gives the peer of a host in numbers, or the status of a failed lookup for any other host. */
+int32_t foundation_runtime_net_peer_numeric(const fdn_string *host, uint64_t port, bool six,
+                                            uint64_t *high, uint64_t *low);
+/* Looks a host up, which may block the thread. */
+int32_t foundation_runtime_net_peer_resolve(const fdn_string *host, uint64_t port, bool six,
+                                            uint64_t *high, uint64_t *low, uint32_t *zone);
+/* Replaces the text with the numeric address, which the caller drops. */
+int32_t foundation_runtime_net_peer_text(uint64_t high, uint64_t low, uint32_t zone, bool six,
+                                         fdn_string *address);
+/* Sends at once or not at all, and reads the data during the call only. 14 means that the system
+   has no room now. A failure leaves the sender open. */
+int32_t foundation_runtime_net_datagram_send_ready(uint64_t sender, uint64_t high, uint64_t low,
+                                                   uint64_t port, uint32_t zone, bool six,
+                                                   const uint8_t *data, uint64_t length);
+/* Gives one datagram of at most limit bytes, which the caller closes, and who sent it. The receiver
+   and every place stay with the operation until it completes. */
+void foundation_runtime_net_datagram_receive_until_start(
+    uint64_t receiver, uint64_t limit, uint64_t deadline, uint64_t *bytes, uint64_t *high,
+    uint64_t *low, uint64_t *port, uint32_t *zone, bool *six, fdn_reactor_operation *operation);
+void foundation_runtime_net_datagram_receive_cancel(fdn_reactor_operation *operation);
 int32_t foundation_runtime_net_local_addresses_open(bool include_loopback,
                                                     uint64_t *handle,
                                                     uint64_t *count);
