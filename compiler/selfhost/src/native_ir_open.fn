@@ -16,6 +16,8 @@ struct irCheckpoint {
     loops u64
     heads u64
     workers u64
+    masks u64
+    signs u64
     pending u64
     bindings u64
     top u64
@@ -67,6 +69,8 @@ fn irMark(&b irBuilder) irCheckpoint {
         loops = b.unit.loops.len()
         heads = b.unit.heads.len()
         workers = b.unit.workers.len()
+        masks = b.unit.masks.len()
+        signs = b.unit.signs.len()
         pending = b.pending.len()
         bindings = b.bindings.len()
         top = b.top
@@ -126,11 +130,15 @@ fn irRewind(&b irBuilder, mark irCheckpoint) void {
             b.unit.reals.set(register / 64, word & ~(irBit() << (register % 64)))
         }
         if b.unit.isVector(register) { irForgetBit(&b.unit.vectors, register) }
+        if b.unit.isPack(register) { irForgetBit(&b.unit.packs, register) }
+        if b.unit.isWide(register) { irForgetBit(&b.unit.wides, register) }
         register -= 1
     }
     while b.unit.vectors.len() != 0 && b.unit.vectors.at(b.unit.vectors.len() - 1) == 0 {
         b.unit.vectors.shrink(b.unit.vectors.len() - 1)
     }
+    b.unit.masks.shrink(mark.masks)
+    b.unit.signs.shrink(mark.signs)
     b.unit.registers = mark.registers
     b.pending.truncate(mark.pending)
     b.bindings.truncate(mark.bindings)
