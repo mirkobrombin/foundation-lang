@@ -40,7 +40,7 @@ fn derivedPlace(
     discard values.add(derivedModeName(mode))
     discard values.add(text.Copy(targetPlatformName(target)))
     discard values.add(text.Copy(root))
-    if !fnshcache.WriteText(&hash, "foundation-derived/v1\n") ||
+    if !fnshcache.WriteText(&hash, "foundation-derived/v2\n") ||
         !fnshcache.DigestCompiler(&hash, compiler) || !buildResultSettings(&hash) ||
         !buildResultValues(&hash, "derived", &values) {
         return derivedSource {}
@@ -109,17 +109,28 @@ fn derivedOpenText(contents String) bool {
     open
 }
 
+/// Whether the lines of a text may be something else than they look.
+fn derivedUnclear(contents String) bool {
+    text.Contains(contents, "/*") || text.Contains(contents, "\"\"\"") ||
+        text.Contains(contents, "`") || text.Contains(contents, "\t") ||
+        text.Contains(contents, "\r") || derivedOpenText(contents)
+}
+
 /// Write a source without the bodies of its functions and tests.
 fn derivedDeclarations(&hash bytes.Sha256, contents String) bool {
-    const length = text.ByteLen(contents)
-    if text.Contains(contents, "/*") || text.Contains(contents, "\"\"\"") ||
-        text.Contains(contents, "`") || text.Contains(contents, "\t") ||
-        text.Contains(contents, "\r") || derivedOpenText(contents) {
-        return fnshcache.WriteText(&hash, contents)
-    }
+    fnshcache.WriteText(&hash,
+        if derivedUnclear(contents) { text.Copy(contents) } else { derivedRest(contents, false) })
+}
+
+/// Give a source without the bodies of its functions and tests, or without the functions and tests
+/// that have no attribute of their own.
+fn derivedRest(contents String, whole bool) String {
     var data = byteTableOf(bytes.FromText(contents))
+    const length = data.length
+    var left = ""
     var at u64 = 0
     var rest u64 = 0
+    var functions = false
     while at < length {
         const end = lineEnd(&data, at, length)
         const indent = lineIndent(&data, at, end)
@@ -130,7 +141,10 @@ fn derivedDeclarations(&hash bytes.Sha256, contents String) bool {
             if last != 0 {
                 const open = derivedBodyStart(&data, start, last, indent, test)
                 if open != 0 {
-                    if !fnshcache.WriteText(&hash, packageSlice(contents, rest, open)) return false
+                    const gone = whole && indent == 0 && !lineStarts(&data, start, end, "fn main(") &&
+                        !lineStarts(&data, start, end, "fn foundation")
+                    if gone { functions = true }
+                    left += packageSlice(contents, rest, if gone { start } else { open })
                     rest = last
                 }
                 at = last + 1
@@ -139,7 +153,143 @@ fn derivedDeclarations(&hash bytes.Sha256, contents String) bool {
         }
         at = end + 1
     }
-    fnshcache.WriteText(&hash, packageSlice(contents, rest, length))
+    left += packageSlice(contents, rest, length)
+    if functions { left += "\nfunctions\n" }
+    left
+}
+
+/// Whether the attributes of a text are only those that no code is written for, but of data. In an
+/// unclear text every mark counts as one, also inside of texts.
+fn derivedPlainMarks(&data byteTable, unclear bool) bool {
+    const length = data.length
+    var marks u64 = 0
+    var open = false
+    var at u64 = 0
+    while at < length {
+        const byte = data.at(at)
+        if byte == 92 && open { at += 1 }
+        if byte == 34 && !unclear { open = !open }
+        if byte == 64 && !open { marks += 1 }
+        at += 1
+    }
+    at = 0
+    while at < length && marks != 0 {
+        const end = lineEnd(&data, at, length)
+        const start = at + lineIndent(&data, at, end)
+        if lineStarts(&data, start, end, "@serializer.Serializable()") ||
+            lineStarts(&data, start, end, "@serializer.Name(\"") ||
+            lineStarts(&data, start, end, "@serializer.Ignore()") ||
+            lineStarts(&data, start, end, "@concurrent.Transferable()") ||
+            end - start == 6 && lineStarts(&data, start, end, "@total") ||
+            lineStarts(&data, start, end, "@concurrent.TransferableHandle()") {
+            marks -= 1
+        }
+        at = end + 1
+    }
+    marks == 0
+}
+
+/// Give what a source declares when the compiler writes code for nothing in it but the types that
+/// can be read and written as data. Its functions do not count then, and what it takes from the
+/// standard library counts only beside a declaration.
+fn derivedData(contents String) Option<String> {
+    const rest = derivedRest(contents, true)
+    if text.Contains(rest, "ervice ") return .None
+    if derivedUnclear(rest) {
+        // Its lines may not be what they look, so all of it counts.
+        var all = byteTableOf(bytes.FromText(contents))
+        if text.Contains(contents, "ervice ") || !derivedPlainMarks(&all, true) return .None
+        return .Some(text.Copy(contents))
+    }
+    var data = byteTableOf(bytes.FromText(rest))
+    if !derivedPlainMarks(&data, false) return .None
+    const length = data.length
+    var plain = ""
+    var library = ""
+    var only = true
+    var at u64 = 0
+    while at < length {
+        const end = lineEnd(&data, at, length)
+        const start = at + lineIndent(&data, at, end)
+        const from = at
+        at = end + 1
+        if start >= end || lineStarts(&data, start, end, "//") continue
+        const line = packageSlice(rest, from, end) + "\n"
+        if start == from && lineStarts(&data, start, end, "import std.") {
+            library += line
+            continue
+        }
+        plain += line
+        if !lineStarts(&data, start, end, "package ") && line != "functions\n" { only = false }
+    }
+    if !only { plain += library }
+    .Some(plain)
+}
+
+/// Choose the sources that count for the types of data: those that have such types, and those that
+/// declare something which a chosen one names.
+fn derivedReached(&lefts arena<String>, &sources arena<String>) flagTable {
+    var chosen = newFlagTable()
+    var words = newWordSet()
+    var common = newWordSet()
+    derivedWords("struct enum contract const type methods machine", &common)
+    var i u64 = 0
+    while i < lefts.len() {
+        const first = text.Contains(cStringAt(&sources, i), "@serializer.")
+        discard chosen.add(first)
+        if first { derivedWords(cStringAt(&lefts, i), &words) }
+        i += 1
+    }
+    var more = true
+    while more {
+        more = false
+        i = 0
+        while i < lefts.len() {
+            if !chosen.at(i) && derivedNames(cStringAt(&lefts, i), &common, &words) {
+                chosen.set(i, true)
+                derivedWords(cStringAt(&lefts, i), &words)
+                more = true
+            }
+            i += 1
+        }
+    }
+    chosen
+}
+
+fn derivedWords(contents String, &words wordSet) void {
+    var data = byteTableOf(bytes.FromText(contents))
+    const length = data.length
+    var at u64 = 0
+    while at < length {
+        const end = lineEnd(&data, at, length)
+        const counts = !lineStarts(&data, at, end, "package ")
+        while at < end {
+            const first = at
+            const word = hashWord(&data, &at, end)
+            if at == first { at += 1 } else { if counts { words.add(word) } }
+        }
+        at = end + 1
+    }
+}
+
+/// Whether a source may declare one of the words: a word that starts a declaration stands before it.
+fn derivedNames(contents String, &common wordSet, &words wordSet) bool {
+    var data = byteTableOf(bytes.FromText(contents))
+    const length = data.length
+    var at u64 = 0
+    var declares = false
+    while at < length {
+        const first = at
+        const word = hashWord(&data, &at, length)
+        if at == first {
+            at += 1
+            continue
+        }
+        const known = common.has(word)
+        if declares && !known && words.has(word) return true
+        declares = known
+    }
+    false
 }
 
 /// Read the sources of a project, which stay with the inputs, and give the source that an earlier
@@ -152,6 +302,7 @@ fn derivedFind(
     if text.IsEmpty(derived.place) return .None
     var hash = bytes.NewSha256()
     var made = false
+    var dataOnly = true
     var index u64 = 0
     while index < count {
         const taken = inputs.take(index) else { panic("project input slot is empty") }
@@ -163,22 +314,67 @@ fn derivedFind(
                 Err(error): { discard error }
             }
         }
-        var written = false
         match contents {
-            None: {}
+            None: { made = true }
             Some(value): {
                 made = made || compilerGeneratedSource(value)
-                written = fnshcache.WriteEntryHeader(&hash, input.identity, index) &&
-                    derivedDeclarations(&hash, value)
+                if dataOnly { dataOnly = derivedData(value).IsSome() }
                 input.contents = .Some(value)
             }
         }
         inputs.restore(index, $input)
-        if !written || made {
+        index += 1
+    }
+    if made {
+        derived.place = ""
+        return .None
+    }
+    var lefts = newArena<String>()
+    var texts = newArena<String>()
+    index = 0
+    while index < count {
+        const taken = inputs.take(index) else { panic("project input slot is empty") }
+        var input = taken
+        var written = false
+        match replace input.contents with .None {
+            None: {}
+            Some(value): {
+                written = fnshcache.WriteEntryHeader(&hash, input.identity, index)
+                if dataOnly {
+                    match derivedData(value) {
+                        None: { written = false }
+                        Some(left): { discard lefts.add($left) }
+                    }
+                    discard texts.add(text.Copy(value))
+                } else { written = written && derivedDeclarations(&hash, value) }
+                input.contents = .Some(value)
+            }
+        }
+        inputs.restore(index, $input)
+        if !written {
             derived.place = ""
             return .None
         }
         index += 1
+    }
+    if dataOnly {
+        var chosen = derivedReached(&lefts, &texts)
+        index = 0
+        while index < lefts.len() {
+            const left = cStringAt(&lefts, index)
+            // Any source can hold the package that the code is written for.
+            const end = text.Find(left, "\n")
+            var rest = text.Copy(left)
+            if !chosen.at(index) {
+                rest = ""
+                match end { None: {} Some(size): { rest = packageSlice(left, 0, size) } }
+            }
+            if !fnshcache.WriteText(&hash, rest + "\n\n") {
+                derived.place = ""
+                return .None
+            }
+            index += 1
+        }
     }
     const digest = hash.Finish() else error { discard error derived.place = "" return .None }
     derived.key = fnshcache.DigestHex(digest)
