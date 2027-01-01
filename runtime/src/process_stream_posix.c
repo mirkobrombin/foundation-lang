@@ -294,7 +294,7 @@ int32_t foundation_runtime_process_stream_start(uint64_t process_handle, uint64_
         fdn_stream_add_close(&actions, error_pipe[0]) != 0 ||
         fdn_stream_add_close(&actions, error_pipe[1]) != 0 ||
         (working_directory != NULL &&
-         posix_spawn_file_actions_addchdir_np(&actions, working_directory) != 0)) {
+         FDN_SPAWN_ADD_CHDIR(&actions, working_directory) != 0)) {
         status = FDN_STREAM_RESOURCE_LIMIT;
         goto cleanup;
     }

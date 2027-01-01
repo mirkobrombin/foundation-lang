@@ -1644,7 +1644,7 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
         posix_spawn_file_actions_addclose(&actions, stdout_pipe[0]) != 0 ||
         posix_spawn_file_actions_addclose(&actions, stderr_pipe[0]) != 0 ||
         (working_directory != NULL &&
-         posix_spawn_file_actions_addchdir_np(&actions, working_directory) != 0)) {
+         FDN_SPAWN_ADD_CHDIR(&actions, working_directory) != 0)) {
         status = FDN_PROCESS_RESOURCE_LIMIT;
         goto cleanup;
     }
@@ -1831,7 +1831,7 @@ static int fdn_process_spawn_inherited(pid_t *child, char **args, char **environ
         status = posix_spawnattr_setpgroup(&attributes, 0);
     }
     if (status == 0 && working_directory != NULL) {
-        status = posix_spawn_file_actions_addchdir_np(&actions, working_directory);
+        status = FDN_SPAWN_ADD_CHDIR(&actions, working_directory);
     }
     if (status == 0 && input >= 0) {
         status = posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO);
