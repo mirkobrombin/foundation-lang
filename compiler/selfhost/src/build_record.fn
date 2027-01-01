@@ -3,6 +3,7 @@ package foundation.compiler
 import foundation.fnshcache
 import std.bytes
 import std.fs
+import std.io
 import std.path
 import std.text
 
@@ -263,6 +264,10 @@ fn buildRecordCurrent(lines String) bool {
         if end >= length return false
         if !buildLineCurrent(&written, packageSlice(lines, start, first),
             packageSlice(lines, first + 1, second), packageSlice(lines, second + 1, end)) {
+            if compilerTimingEnabled() {
+                discard io.WriteStderrText("foundationc: build result changed " +
+                    packageSlice(lines, start, end) + "\n")
+            }
             return false
         }
         start = end + 1
