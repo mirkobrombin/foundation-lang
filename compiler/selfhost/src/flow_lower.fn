@@ -524,8 +524,14 @@ fn flowRepeat(
     group.first = newArena<irMemory>()
     var i u64 = 0
     while i < places.len() {
-        const place = irBehind(places.at(i))
-        discard group.first.add(irElement(&b, place, group.index, round.width))
+        var place = irBehind(places.at(i))
+        place = irElement(&b, place, group.index, round.width)
+        if group.row.arm && (round.width != 1 || group.parts * turns != 1) {
+            // An access to sixteen bytes takes an index of bytes or a distance there, not both. A
+            // single group of bytes needs no distance.
+            place = irFlat(&b, place)
+        }
+        discard group.first.add(place)
         i += 1
     }
     group.turn = 0

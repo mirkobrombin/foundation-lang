@@ -1340,6 +1340,28 @@ check_evaluation(turns "")
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     check_evaluation(guardedlanes "25359679897\n1146772095\n4643967066\n")
 endif()
+check_evaluation(packedloops "")
+function(check_packed_panics)
+    foreach(backend IN ITEMS forge c)
+        check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+            "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/packedloops.fn"
+            --backend "${backend}" -o program)
+        foreach(place IN ITEMS limit:wordsUp:14:26 start:wordsUp:14:26 source:copyUp:19:41
+                push:pushUp:54:26 pull:pullUp:59:35 row:rowFillUp:66:28
+                scale:scaleUp:24:36)
+            string(REGEX MATCH "^([a-z]+):([a-zA-Z]+):(.*)$" matched "${place}")
+            set(mode "${CMAKE_MATCH_1}")
+            set(pattern "main[.]${CMAKE_MATCH_2} .*fn:${CMAKE_MATCH_3}.*main[.]main ")
+            set(pattern "index out of bounds.*${pattern}")
+            execute_process(COMMAND "${WORK}/program" "${mode}" RESULT_VARIABLE status
+                ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+            if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES "${pattern}")
+                message(FATAL_ERROR "incorrect ${mode} loop (${backend}): ${status}, ${trace}")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+check_packed_panics()
 check_evaluation(rowloops "106.75 13250811 5175606800\n5109304501938368 6396944596603680 8517833170831452 951814361000405\n")
 check_listing(rowloops 1 60 "mulpd")
 check_evaluation(besidelanes "4636218444374.2188\n10.875890267830085\n")
@@ -1406,6 +1428,10 @@ check_code(counterloops "[0-9a-f][0-9a-f]5[89ab]204e" --triple aarch64-unknown-l
 # UMAX and MUL of four numbers on ARM64
 check_code(grouploops "[0-9a-f][0-9a-f]6[4-7][ab][0-9a-f]6e" --triple aarch64-unknown-linux-gnu)
 check_code(grouploops "[0-9a-f][0-9a-f]9[c-f][ab][0-9a-f]4e" --triple aarch64-unknown-linux-gnu)
+# ADD of an index into X16, for one access alone. The accesses of a round to one list share a sum in
+# another register.
+check_count(grouploops 40 "[13579bdf]0[06][0-9a-f][0-3][0-9a-f]8b" --triple aarch64-unknown-linux-gnu)
+check_count(packedloops 400 "[13579bdf]0[06][0-9a-f][0-3][0-9a-f]8b" --triple aarch64-unknown-linux-gnu)
 check_evaluation(smalltotals "")
 # PMADDWD for products of bytes and for sums of halves with a sign, PMULHW and PMULHUW for those of
 # halves
