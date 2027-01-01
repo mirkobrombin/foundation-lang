@@ -1,6 +1,6 @@
 # 0064: Names for what a program paints
 
-Status: proposed
+Status: accepted
 
 ## User problem
 

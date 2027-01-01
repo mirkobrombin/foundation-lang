@@ -1,6 +1,6 @@
 # 0056: A command that opens a debugger
 
-Status: proposed
+Status: accepted
 
 ## User problem
 
