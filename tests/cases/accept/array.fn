@@ -67,11 +67,13 @@ struct mark {
 fn sortedBy(count usize, width u64) i32 {
     var marks = array.New<mark>()
     var seed u64 = 1
-    for order in 0..count {
+    var order usize = 0
+    while order < count {
         const upper = seed * 1103515245 % 2147483648 + 12345 & 2147483647
         seed = upper * 1103515245 % 2147483648 + 12345 & 2147483647
         const key = (upper << 31 | seed) >> (62 - width)
         marks.Push(mark { key = key order = order name = format.U64(key) })
+        order += 1
     }
     array.SortBy(&marks, fn(a mark) u64 { a.key })
     var wrong i32 = if len(marks) == count { 0 } else { 1 }
