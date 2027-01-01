@@ -1,4 +1,5 @@
 #include "foundation/runtime.h"
+#include "core_internal.h"
 #include "task_internal.h"
 
 #include <stdint.h>
@@ -161,7 +162,7 @@ static void fdn_reactor_request_cancellation(
     }
     fdn_reactor_unlock(reactor);
     if (cancel != NULL) {
-        cancel(operation->context);
+        FDN_ENTER_GENERATED(cancel(operation->context));
     }
 }
 
@@ -173,15 +174,16 @@ static void fdn_reactor_cancel_wait(fdn_task *task, void *context) {
     fdn_reactor_request_cancellation(operation);
 }
 
+/* Only the thread of the reactor counts its operations. */
 static void fdn_reactor_release(fdn_reactor *reactor) {
-    fdn_reactor_lock(reactor);
     if (reactor->operations == 0) {
         fdn_panic_cstr("reactor operation count underflow");
     }
     --reactor->operations;
-    const bool stop = reactor->operations == 0;
-    fdn_reactor_unlock(reactor);
-    if (stop) {
+    if (reactor->operations == 0) {
+        /* Another thread may still be about to leave the lock in which it completed the last one. */
+        fdn_reactor_lock(reactor);
+        fdn_reactor_unlock(reactor);
         fdn_task_external_source_close(reactor->source);
         reactor->source = NULL;
         fdn_reactor_current = NULL;
@@ -227,16 +229,14 @@ bool fdn_reactor_poll(fdn_reactor_operation **slot, void *context,
     operation->completed = false;
     operation->cancellation_requested = false;
     operation->parked = false;
-    fdn_reactor_lock(reactor);
     if (reactor->operations == SIZE_MAX) {
         fdn_panic_cstr("reactor operation count overflow");
     }
     ++reactor->operations;
-    fdn_reactor_unlock(reactor);
     if (fdn_task_step_in_place()) {
         fdn_reactor_operation *outer = fdn_reactor_starting;
         fdn_reactor_starting = operation;
-        start(context, operation);
+        FDN_ENTER_GENERATED(start(context, operation));
         const bool over = fdn_reactor_starting == NULL;
         fdn_reactor_starting = outer;
         if (over) {
@@ -246,7 +246,7 @@ bool fdn_reactor_poll(fdn_reactor_operation **slot, void *context,
             return true;
         }
     } else {
-        start(context, operation);
+        FDN_ENTER_GENERATED(start(context, operation));
     }
     /* Only this thread wakes the task, so it can park after the start. */
     *slot = operation;

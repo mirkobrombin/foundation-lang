@@ -1313,6 +1313,14 @@ int32_t foundation_runtime_bytes_copy_to_raw(uint64_t handle,
     return 0;
 }
 
+const uint8_t *foundation_runtime_bytes_view(uint64_t handle, uint64_t *length) {
+    static const uint8_t none[1] = {0};
+    const fdn_bytes *value = fdn_bytes_value(handle);
+    if (value == NULL || length == NULL) return NULL;
+    *length = (uint64_t)value->length;
+    return value->data == NULL ? none : value->data;
+}
+
 int32_t foundation_runtime_bytes_length(uint64_t handle, uint64_t *result) {
     const fdn_bytes *value = fdn_bytes_value(handle);
     if (result == NULL || value == NULL) {

@@ -105,6 +105,9 @@ const char *__asan_default_options(void) {
    runtime. */
 #if !defined(FOUNDATION_FREESTANDING)
 FDN_FRAME_SLOT_VISIBILITY FDN_FRAME_SLOT_STORAGE fdn_frame *fdn_frame_current_slot;
+#if defined(FDN_FRAME_OUTSIDE)
+FDN_FRAME_SLOT_VISIBILITY FDN_FRAME_SLOT_STORAGE const char *fdn_frame_outside_slot;
+#endif
 #endif
 
 /* The counters are global rather than per context: an owned value may be released on another
@@ -678,9 +681,25 @@ fdn_frame **fdn_frame_open(fdn_frame *frame, const char *package_name, const cha
    or else in an instruction behind its call that does nothing, and it keeps its own RBP, so
    that the callers can be followed on the stack. A place ends
    with its own distance from the start of its table. Code that only passes a call on leaves a
-   distance that no table reaches, and a trace goes on with its caller. */
+   distance that no table reaches, and a trace goes on with its caller.
+
+   On Linux a call into C leaves no frame either. The caller only notes where its stack ends, in
+   fdn_frame_outside_slot, and its address of return lies right below. The note stays behind when
+   C returns, so generated code that starts a trace by itself takes it away. A function that C
+   enters keeps the note of its caller in the function name of its frame, and gives it back. */
 #define FDN_FRAME_RECORDED 2
 #define FDN_FRAME_STACKED 3
+/* A frame of the runtime around a call back into generated code. It shows nothing. */
+#define FDN_FRAME_ENTERED 4
+/* The frame of a function that C enters by a name of its own. Its package name is the note. */
+#define FDN_FRAME_NAMED 5
+/* What the function that owns a table says about itself: whether C enters it, whether it keeps
+   its frame in a task, and above them the bytes between the end of its stack and its RBP. */
+#define FDN_FRAME_NATIVE 1U
+#define FDN_FRAME_TASK 2U
+/* The distance to a place. The byte above counts the pairs of words that the call passes on the
+   stack. */
+#define FDN_FRAME_DISTANCE 0xffffffU
 #define FDN_FRAME_PASSED UINT32_MAX
 
 typedef struct fdn_frame_place {
@@ -698,6 +717,22 @@ typedef struct fdn_frame_function {
     uint32_t native_boundary;
 } fdn_frame_function;
 
+#if defined(FDN_FRAME_OUTSIDE)
+void fdn_frame_enter_generated(fdn_frame *frame) {
+    frame->previous = fdn_frame_current_slot;
+    frame->package_name = NULL;
+    frame->function_name = fdn_frame_outside_slot;
+    frame->native_boundary = FDN_FRAME_ENTERED;
+    fdn_frame_outside_slot = NULL;
+    fdn_frame_current_slot = frame;
+}
+
+void fdn_frame_leave_generated(fdn_frame *frame) {
+    fdn_frame_leave(frame);
+    fdn_frame_outside_slot = frame->function_name;
+}
+#endif
+
 static const char *fdn_frame_text(const char *place) {
     int32_t distance;
     (void)memcpy(&distance, place, sizeof(distance));
@@ -713,12 +748,17 @@ static const char *fdn_frame_entry(const fdn_frame *frame, uint32_t distance,
     return start + place->function;
 }
 
+static bool fdn_frame_recorded(const fdn_frame *frame) {
+    return frame->native_boundary == FDN_FRAME_RECORDED ||
+           frame->native_boundary == FDN_FRAME_STACKED;
+}
+
 static uint32_t fdn_frame_count(const fdn_frame *frame) {
     fdn_frame_place place;
     fdn_frame_function function;
     uint32_t distance = frame->line;
     uint32_t count = 1;
-    if (frame->native_boundary < FDN_FRAME_RECORDED) {
+    if (!fdn_frame_recorded(frame)) {
         return 1;
     }
     (void)fdn_frame_entry(frame, distance, &place, &function);
@@ -732,7 +772,10 @@ static uint32_t fdn_frame_count(const fdn_frame *frame) {
 /* What a trace shows for one of the calls behind a frame, the innermost first. */
 static fdn_frame fdn_frame_read(const fdn_frame *frame, uint32_t index) {
     fdn_frame shown = *frame;
-    if (frame->native_boundary >= FDN_FRAME_RECORDED) {
+    if (frame->native_boundary == FDN_FRAME_NAMED) {
+        shown.package_name = NULL;
+        shown.native_boundary = 1;
+    } else if (fdn_frame_recorded(frame)) {
         fdn_frame_place place;
         fdn_frame_function function;
         const char *at = fdn_frame_entry(frame, frame->line, &place, &function);
@@ -741,14 +784,14 @@ static fdn_frame fdn_frame_read(const fdn_frame *frame, uint32_t index) {
             --index;
         }
         shown.package_name =
-            function.native_boundary != 0
+            (function.native_boundary & FDN_FRAME_NATIVE) != 0
                 ? NULL
                 : fdn_frame_text(at + offsetof(fdn_frame_function, package_name));
         shown.function_name = fdn_frame_text(at + offsetof(fdn_frame_function, function_name));
         shown.source_file = fdn_frame_text(at + offsetof(fdn_frame_function, source_file));
         shown.line = place.line;
         shown.column = place.column;
-        shown.native_boundary = (uint8_t)function.native_boundary;
+        shown.native_boundary = (uint8_t)(function.native_boundary & FDN_FRAME_NATIVE);
     }
     return shown;
 }
@@ -756,8 +799,12 @@ static fdn_frame fdn_frame_read(const fdn_frame *frame, uint32_t index) {
 /* Follows the frames of a thread, those that no one linked included. */
 typedef struct fdn_frame_walk {
     fdn_frame shown;
+    /* The next linked frame. */
     const fdn_frame *linked;
+    /* The saved RBP of the function shown last, when its callers can be followed from there. */
     const char *base;
+    /* Where the stack ended at a call into C whose function was not shown yet. */
+    const char *outside;
 } fdn_frame_walk;
 
 /* What a function leaves at the place that its RBP points to. */
@@ -862,23 +909,88 @@ static uint32_t fdn_frame_returned(const char *address) {
     return distance;
 }
 
-static const fdn_frame *fdn_frame_linked(fdn_frame_walk *walk, const fdn_frame *frame) {
-    walk->linked = frame;
-    walk->base = frame != NULL && frame->native_boundary == FDN_FRAME_STACKED
-                     ? (const char *)frame + sizeof(*frame)
-                     : NULL;
+/* Take the next linked frame, and where the stack ended before C entered its function. */
+static const fdn_frame *fdn_frame_take(fdn_frame_walk *walk) {
+    const fdn_frame *frame = walk->linked;
+    walk->linked = frame->previous;
+#if defined(FDN_FRAME_OUTSIDE)
+    if (frame->native_boundary >= FDN_FRAME_RECORDED) {
+        walk->outside = frame->native_boundary == FDN_FRAME_NAMED ? frame->package_name
+                                                                  : frame->function_name;
+    }
+#endif
     return frame;
 }
 
-static const fdn_frame *fdn_frame_first(fdn_frame_walk *walk) {
-    return fdn_frame_linked(walk, fdn_frame_current_slot);
+/* Show the place of a call that left no frame, or return NULL when there is none. The function
+   that calls has its saved RBP at the base, or lies in the frame of a task. */
+static const fdn_frame *fdn_frame_show(fdn_frame_walk *walk, const char *address,
+                                       uint32_t distance, const char *base) {
+    fdn_frame_place place;
+    fdn_frame_function function;
+    const char *start;
+    (void)memcpy(&place, address + distance, sizeof(place));
+    /* The table of a place lies behind the code that calls: anything else is no place. */
+    if (place.distance >= distance) {
+        return NULL;
+    }
+    start = address + distance - place.distance;
+    (void)memcpy(&function, start + sizeof(place), sizeof(function));
+    walk->base = base;
+    if ((function.native_boundary & FDN_FRAME_TASK) != 0) {
+        walk->base = NULL;
+        if (walk->linked != NULL && walk->linked->native_boundary == FDN_FRAME_RECORDED &&
+            walk->linked->package_name == start) {
+            (void)fdn_frame_take(walk);
+        }
+    } else if (walk->linked != NULL &&
+               (const char *)walk->linked == base - sizeof(*walk->linked)) {
+        /* The frame that this function linked for other calls says less than its place. */
+        (void)fdn_frame_take(walk);
+    }
+#if defined(FDN_FRAME_OUTSIDE)
+    /* A function that C enters keeps the note where the frame would, and may link none. */
+    if ((function.native_boundary & FDN_FRAME_NATIVE) != 0) {
+        (void)memcpy(&walk->outside, base - 32, sizeof(walk->outside));
+    }
+#endif
+    memset(&walk->shown, 0, sizeof(walk->shown));
+    walk->shown.package_name = start;
+    walk->shown.line = place.distance;
+    walk->shown.native_boundary = FDN_FRAME_STACKED;
+    return &walk->shown;
+}
+
+/* The function that called C last, whose address of return lies right below the end of its
+   stack. */
+static const fdn_frame *fdn_frame_caller(fdn_frame_walk *walk) {
+    const char *end = walk->outside;
+    const char *address;
+    uint32_t distance;
+    fdn_frame_place place;
+    fdn_frame_function function;
+    walk->outside = NULL;
+    (void)memcpy(&address, end - sizeof(address), sizeof(address));
+    distance = fdn_frame_listed_distance(address);
+    if (distance == 0 || distance == FDN_FRAME_PASSED) {
+        return NULL;
+    }
+    end += (size_t)(distance >> 24) * 16;
+    distance &= FDN_FRAME_DISTANCE;
+    (void)memcpy(&place, address + distance, sizeof(place));
+    if (place.distance >= distance) {
+        return NULL;
+    }
+    (void)memcpy(&function, address + distance - place.distance + sizeof(place),
+                 sizeof(function));
+    return fdn_frame_show(walk, address, distance,
+                          end + (function.native_boundary & ~(uint32_t)15));
 }
 
 static const fdn_frame *fdn_frame_next(fdn_frame_walk *walk) {
-    const fdn_frame *previous = walk->linked->previous;
+    const fdn_frame *frame;
     while (walk->base != NULL) {
         fdn_frame_return caller;
-        fdn_frame_place place;
         uint32_t distance;
         (void)memcpy(&caller, walk->base, sizeof(caller));
         distance = fdn_frame_returned(caller.address);
@@ -886,26 +998,54 @@ static const fdn_frame *fdn_frame_next(fdn_frame_walk *walk) {
             break;
         }
         walk->base = caller.base;
-        /* The frame that this caller linked for other calls says less than its place. */
-        if ((const char *)previous == walk->base - sizeof(*previous)) {
-            walk->linked = previous;
-            previous = previous->previous;
-        }
         if (distance == FDN_FRAME_PASSED) {
+            if (walk->linked != NULL &&
+                (const char *)walk->linked == walk->base - sizeof(*walk->linked)) {
+                (void)fdn_frame_take(walk);
+            }
             continue;
         }
-        (void)memcpy(&place, caller.address + distance, sizeof(place));
-        /* The table of a place lies behind the code that calls: anything else is no place. */
-        if (place.distance >= distance) {
-            break;
+        frame = fdn_frame_show(walk, caller.address, distance & FDN_FRAME_DISTANCE, walk->base);
+        if (frame != NULL) {
+            return frame;
         }
-        memset(&walk->shown, 0, sizeof(walk->shown));
-        walk->shown.package_name = caller.address + distance - place.distance;
-        walk->shown.line = place.distance;
-        walk->shown.native_boundary = FDN_FRAME_STACKED;
-        return &walk->shown;
+        break;
     }
-    return fdn_frame_linked(walk, previous);
+    walk->base = NULL;
+    for (;;) {
+        /* C links its own frames after the call that entered it. */
+        if (walk->outside != NULL &&
+            (walk->linked == NULL || walk->linked->native_boundary >= FDN_FRAME_RECORDED)) {
+            frame = fdn_frame_caller(walk);
+            if (frame != NULL) {
+                return frame;
+            }
+        }
+        if (walk->linked == NULL) {
+            return NULL;
+        }
+        frame = fdn_frame_take(walk);
+        if (frame->native_boundary == FDN_FRAME_ENTERED) {
+            continue;
+        }
+        if (frame->native_boundary == FDN_FRAME_STACKED) {
+            walk->base = (const char *)frame + sizeof(*frame);
+        }
+        return frame;
+    }
+}
+
+static const fdn_frame *fdn_frame_first(fdn_frame_walk *walk) {
+    walk->linked = fdn_frame_current_slot;
+    walk->base = NULL;
+    walk->outside = NULL;
+#if defined(FDN_FRAME_OUTSIDE)
+    /* What C was called from lies above everything that runs now. */
+    if ((uintptr_t)fdn_frame_outside_slot > (uintptr_t)__builtin_frame_address(0)) {
+        walk->outside = fdn_frame_outside_slot;
+    }
+#endif
+    return fdn_frame_next(walk);
 }
 
 typedef struct fdn_frame_copies {
@@ -1029,6 +1169,11 @@ fdn_frame *fdn_frame_current(void) {
 #else
 #if defined(FDN_FRAME_RECORDS)
     const fdn_frame *frame;
+#if defined(FDN_FRAME_OUTSIDE)
+    if (fdn_frame_outside_slot != NULL) {
+        return fdn_frame_copy();
+    }
+#endif
     for (frame = fdn_frame_current_slot; frame != NULL; frame = frame->previous) {
         if (frame->native_boundary >= FDN_FRAME_RECORDED) {
             return fdn_frame_copy();
@@ -1042,7 +1187,13 @@ fdn_frame *fdn_frame_current(void) {
 void fdn_frame_enter_native(fdn_frame *frame, const char *function_name, const char *source_file,
                             uint32_t line, uint32_t column) {
     fdn_frame_enter(frame, NULL, function_name, source_file, line, column);
+#if defined(FDN_FRAME_OUTSIDE)
+    frame->package_name = fdn_frame_outside_slot;
+    frame->native_boundary = FDN_FRAME_NAMED;
+    fdn_frame_outside_slot = NULL;
+#else
     frame->native_boundary = 1;
+#endif
 }
 
 #if !defined(__GNUC__) && !defined(__clang__)
@@ -1067,6 +1218,11 @@ void fdn_frame_leave(fdn_frame *frame) {
         fdn_panic_cstr("invalid frame chain");
     }
     fdn_frame_current_slot = frame->previous;
+#if defined(FDN_FRAME_OUTSIDE)
+    if (frame->native_boundary == FDN_FRAME_NAMED) {
+        fdn_frame_outside_slot = frame->package_name;
+    }
+#endif
 #endif
 }
 
@@ -1285,7 +1441,7 @@ static FDN_ALWAYS_INLINE fdn_text fdn_text_short(const uint64_t words[3], size_t
 }
 #endif
 
-fdn_text fdn_text_copy(const char *data, size_t length) {
+static FDN_ALWAYS_INLINE fdn_text fdn_text_new(const char *data, size_t length) {
     char *bytes;
 #if UINTPTR_MAX > 0xffffffffU
     if (length <= FDN_TEXT_INSIDE) {
@@ -1304,6 +1460,18 @@ fdn_text fdn_text_copy(const char *data, size_t length) {
     }
 #endif
     return result;
+}
+
+fdn_text fdn_text_copy(const char *data, size_t length) {
+    return fdn_text_new(data, length);
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+/* Folded into the function above, it would be one more call. */
+__attribute__((no_icf))
+#endif
+fdn_text foundation_text_from(const uint8_t *data, uint64_t length) {
+    return fdn_text_new((const char *)data, (size_t)length);
 }
 
 fdn_text fdn_text_take(fdn_string value) {
@@ -1835,7 +2003,7 @@ fdn_callback_box *fdn_callback_box_new(void *environment, void (*invoke)(void),
 void foundation_runtime_callback_box_destroy(void *data) {
     fdn_callback_box *box = data;
     if (box == NULL) return;
-    if (box->drop != NULL) box->drop(box->environment);
+    if (box->drop != NULL) FDN_ENTER_GENERATED(box->drop(box->environment));
     fdn_dealloc(box);
 }
 
@@ -1911,7 +2079,7 @@ void foundation_runtime_shared_release(uintptr_t handle) {
 #else
     if (atomic_fetch_sub_explicit(&shared->references, 1, memory_order_acq_rel) != 1) return;
 #endif
-    if (shared->drop != NULL) shared->drop(shared->environment);
+    if (shared->drop != NULL) FDN_ENTER_GENERATED(shared->drop(shared->environment));
     fdn_dealloc(shared);
 }
 
@@ -2326,11 +2494,21 @@ int32_t fdn_try_alloc(size_t size, void **result) {
     return fdn_memory_try_allocate(size, result);
 }
 
-void *fdn_alloc(size_t size) {
+FDN_COLD_PATH static void *fdn_alloc_slow(size_t size) {
     void *value;
-    const int32_t status = fdn_memory_try_allocate(size, &value);
+    const int32_t status = fdn_memory_allocate_slow(size, &value);
     if (FDN_LIKELY(status == FDN_ALLOCATION_OK)) return value;
     fdn_panic_allocation(status);
+}
+
+void *fdn_alloc(size_t size) {
+#if defined(FDN_MEMORY_THREAD_CACHE)
+    if (FDN_LIKELY(size <= FDN_MEMORY_LARGEST)) {
+        void *cached = fdn_memory_quick(fdn_memory_class(size));
+        if (FDN_LIKELY(cached != NULL)) return cached;
+    }
+#endif
+    return fdn_alloc_slow(size);
 }
 
 void fdn_dealloc(void *value) {
@@ -2535,8 +2713,39 @@ static bool fdn_memory_zero(const void *value, size_t size) {
     return true;
 }
 
+/* A few bytes are two words that may lie over each other. Both are read before one is written. */
 void foundation_runtime_memory_copy(void *to, const void *from, size_t size) {
-    if (size != 0) (void)memcpy(to, from, size);
+    uint8_t *target = to;
+    const uint8_t *source = from;
+    if (size - 8U <= 8U) {
+        uint64_t first;
+        uint64_t last;
+        (void)memcpy(&first, source, sizeof(first));
+        (void)memcpy(&last, source + size - sizeof(last), sizeof(last));
+        (void)memcpy(target, &first, sizeof(first));
+        (void)memcpy(target + size - sizeof(last), &last, sizeof(last));
+        return;
+    }
+    if (size < 8U) {
+        if (size >= 4U) {
+            uint32_t first;
+            uint32_t last;
+            (void)memcpy(&first, source, sizeof(first));
+            (void)memcpy(&last, source + size - sizeof(last), sizeof(last));
+            (void)memcpy(target, &first, sizeof(first));
+            (void)memcpy(target + size - sizeof(last), &last, sizeof(last));
+            return;
+        }
+        if (size == 0) return;
+        const uint8_t first = source[0];
+        const uint8_t middle = source[size / 2U];
+        const uint8_t last = source[size - 1U];
+        target[0] = first;
+        target[size / 2U] = middle;
+        target[size - 1U] = last;
+        return;
+    }
+    (void)memcpy(to, from, size);
 }
 
 static void *fdn_memory_fill(const void *value, size_t size, size_t count, bool dense) {
@@ -2898,6 +3107,10 @@ fdn_string foundation_runtime_string_copy(const fdn_string *value) {
     result.length = value->length;
     result.owned = 1;
     return result;
+}
+
+fdn_string foundation_runtime_string_from(const uint8_t *data, uint64_t length) {
+    return foundation_runtime_string_copy(&(fdn_string){(const char *)data, (size_t)length, 0});
 }
 
 uint64_t foundation_runtime_string_byte_length(const fdn_string *value) {
@@ -3460,17 +3673,43 @@ static uint64_t fdn_change_eight(uint64_t bytes, unsigned char first) {
     return bytes ^ ((from & ~behind & ~bytes & (ones * 0x80U)) >> 2U);
 }
 
-fdn_string foundation_runtime_uuid_text(uint64_t high, uint64_t low) {
-    static const char digits[] = "0123456789abcdef";
-    char *data = fdn_alloc(36);
-    size_t place = 0;
-    for (unsigned int index = 0; index < 32; ++index) {
-        const uint64_t half = index < 16 ? high : low;
-        if (index == 8 || index == 12 || index == 16 || index == 20) {
-            data[place++] = '-';
-        }
-        data[place++] = digits[(half >> (60U - 4U * (index % 16U))) & 15U];
+/* Write the 16 hexadecimal digits of a word, the highest first. */
+static FDN_ALWAYS_INLINE void fdn_write_hex(char *data, uint64_t word) {
+    /* Spread the digits of each half over eight bytes, then turn them into letters at once. */
+    for (unsigned int half = 0; half < 2; ++half) {
+        uint64_t spread = half == 0 ? word >> 32U : word & UINT64_C(0xffffffff);
+        spread = (spread | spread << 16U) & UINT64_C(0x0000ffff0000ffff);
+        spread = (spread | spread << 8U) & UINT64_C(0x00ff00ff00ff00ff);
+        spread = (spread | spread << 4U) & UINT64_C(0x0f0f0f0f0f0f0f0f);
+        const uint64_t letters =
+            ((spread + UINT64_C(0x0606060606060606)) >> 4U) & UINT64_C(0x0101010101010101);
+        spread += UINT64_C(0x3030303030303030) + letters * ('a' - '0' - 10);
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+        /* The highest digit lies first in memory. */
+        spread = (spread >> 32U) | (spread << 32U);
+        spread = ((spread >> 16U) & UINT64_C(0x0000ffff0000ffff)) |
+                 ((spread & UINT64_C(0x0000ffff0000ffff)) << 16U);
+        spread = ((spread >> 8U) & UINT64_C(0x00ff00ff00ff00ff)) |
+                 ((spread & UINT64_C(0x00ff00ff00ff00ff)) << 8U);
+#endif
+        (void)memcpy(data + 8U * half, &spread, 8);
     }
+}
+
+fdn_string foundation_runtime_uuid_text(uint64_t high, uint64_t low) {
+    char digits[32];
+    char *data = fdn_alloc(36);
+    fdn_write_hex(digits, high);
+    fdn_write_hex(digits + 16, low);
+    (void)memcpy(data, digits, 8);
+    data[8] = '-';
+    (void)memcpy(data + 9, digits + 8, 4);
+    data[13] = '-';
+    (void)memcpy(data + 14, digits + 12, 4);
+    data[18] = '-';
+    (void)memcpy(data + 19, digits + 16, 4);
+    data[23] = '-';
+    (void)memcpy(data + 24, digits + 20, 12);
     return (fdn_string){data, 36, 1};
 }
 
@@ -3679,18 +3918,55 @@ void foundation_runtime_json_write_sign(uint64_t handle, uint8_t before, uint8_t
     builder->loose |= before | sign;
 }
 
+/* Copies a few bytes with two moves that may overlap. */
+static FDN_ALWAYS_INLINE void fdn_copy_short(char *to, const char *from, size_t length) {
+    if (length > 16U) {
+        (void)memcpy(to, from, length);
+        return;
+    }
+    if (length >= 8U) {
+        uint64_t words[2];
+        (void)memcpy(&words[0], from, 8);
+        (void)memcpy(&words[1], from + length - 8U, 8);
+        (void)memcpy(to, &words[0], 8);
+        (void)memcpy(to + length - 8U, &words[1], 8);
+        return;
+    }
+    if (length >= 4U) {
+        uint32_t words[2];
+        (void)memcpy(&words[0], from, 4);
+        (void)memcpy(&words[1], from + length - 4U, 4);
+        (void)memcpy(to, &words[0], 4);
+        (void)memcpy(to + length - 4U, &words[1], 4);
+        return;
+    }
+    for (size_t at = 0; at < length; ++at) to[at] = from[at];
+}
+
 void foundation_runtime_json_write_word(uint64_t handle, uint8_t before, const fdn_string *value) {
     fdn_string_builder *builder = fdn_builder(handle);
     if (SIZE_MAX - builder->length - 1U < value->length) {
         fdn_panic_cstr("string length overflow");
     }
     fdn_builder_reserve(builder, builder->length + value->length + 1U);
-    if (before != 0) builder->data[builder->length++] = (char)before;
-    if (value->length != 0) {
-        (void)memcpy(builder->data + builder->length, value->data, value->length);
-        builder->length += value->length;
-    }
+    char *to = builder->data + builder->length;
+    *to = (char)before;
+    to += before != 0;
+    fdn_copy_short(to, value->data, value->length);
+    builder->length = (size_t)(to - builder->data) + value->length;
     builder->loose |= before;
+}
+
+/* Room for some bytes at the end of a text, and the count of those that were written there. */
+char *foundation_runtime_string_builder_room(uint64_t handle, size_t size) {
+    fdn_string_builder *builder = fdn_builder(handle);
+    if (SIZE_MAX - builder->length < size) fdn_panic_cstr("string length overflow");
+    fdn_builder_reserve(builder, builder->length + size);
+    return builder->data + builder->length;
+}
+
+void foundation_runtime_string_builder_take(uint64_t handle, size_t size) {
+    fdn_builder(handle)->length += size;
 }
 
 uint64_t foundation_runtime_string_builder_length(uint64_t handle) {
@@ -3974,48 +4250,48 @@ uint64_t foundation_runtime_json_read_plain_string(const fdn_string *value, uint
 #if !defined(FOUNDATION_FREESTANDING) && defined(__SSE2__) && UINTPTR_MAX > 0xffffffffU && \
     (defined(__GNUC__) || defined(__clang__))
 /* Read a string that ends within sixteen bytes, as most do. The bytes that were compared are the
-   text already once those behind the quote are cleared. */
+   text already once those behind the quote are cleared. Nothing here needs a frame, so the common
+   case does not pay for the one of the others. */
 static FDN_ALWAYS_INLINE bool fdn_json_short_string(const fdn_string *value, uint64_t *offset,
                                                     fdn_text *result) {
+    static const _Alignas(16) unsigned char quote[16] = {
+        34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34};
+    static const _Alignas(16) unsigned char slash[16] = {
+        92, 92, 92, 92, 92, 92, 92, 92, 92, 92, 92, 92, 92, 92, 92, 92};
+    static const _Alignas(16) unsigned char control[16] = {
+        31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31};
     static const unsigned char kept[32] = {255, 255, 255, 255, 255, 255, 255, 255,
                                            255, 255, 255, 255, 255, 255, 255, 255};
     const uint64_t start = *offset;
     if (start >= value->length || value->length - (size_t)start < 16U) return false;
-    __m128i bytes;
-    memcpy(&bytes, value->data + (size_t)start, sizeof(bytes));
-    const __m128i ends =
-        _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(bytes, _mm_set1_epi8('"')),
-                                  _mm_cmpeq_epi8(bytes, _mm_set1_epi8('\\'))),
-                     _mm_cmpeq_epi8(_mm_min_epu8(bytes, _mm_set1_epi8(31)), bytes));
+    const char *data = value->data + (size_t)start;
+    const __m128i bytes = _mm_loadu_si128((const __m128i *)(const void *)data);
+    const __m128i ends = _mm_or_si128(
+        _mm_or_si128(_mm_cmpeq_epi8(bytes, *(const __m128i *)(const void *)quote),
+                     _mm_cmpeq_epi8(bytes, *(const __m128i *)(const void *)slash)),
+        _mm_cmpeq_epi8(_mm_min_epu8(bytes, *(const __m128i *)(const void *)control), bytes));
     const unsigned mask = (unsigned)_mm_movemask_epi8(ends);
     if (mask == 0) return false;
     const size_t length = (unsigned)__builtin_ctz(mask);
-    if (value->data[(size_t)start + length] != '"' ||
-        ((unsigned char)value->data[(size_t)start] & 0xc0U) == 0x80U) {
+    if (data[length] != '"' || ((unsigned char)*data & 0xc0U) == 0x80U || result->state == 1) {
         return false;
     }
-    __m128i clear;
-    memcpy(&clear, kept + 16U - length, sizeof(clear));
-    uint64_t words[3];
-    bytes = _mm_and_si128(bytes, clear);
-    memcpy(words, &bytes, sizeof(bytes));
-    words[2] = 0;
-    if (result->state == 1) fdn_text_drop(result);
-    *result = fdn_text_short(words, length);
+    const __m128i clear = _mm_loadu_si128((const __m128i *)(const void *)(kept + 16U - length));
+    const uint64_t last = fdn_text_short((const uint64_t[3]){0, 0, 0}, length).state;
+    _mm_storeu_si128((__m128i *)(void *)result, _mm_and_si128(bytes, clear));
+    memcpy((char *)result + sizeof(bytes), &last, sizeof(last));
     *offset = start + length + 1U;
     return true;
 }
 #define FDN_JSON_SHORT_STRING 1
 #endif
 
-uint64_t foundation_text_json_plain(const fdn_string *value, uint64_t *offset, fdn_text *result) {
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static uint64_t fdn_json_long_string(const fdn_string *value, uint64_t *offset, fdn_text *result) {
     fdn_string part;
     if (result == NULL) fdn_panic_cstr("invalid JSON scan argument");
-#if defined(FDN_JSON_SHORT_STRING)
-    if (value != NULL && offset != NULL && fdn_json_short_string(value, offset, result)) {
-        return '"';
-    }
-#endif
     const uint64_t byte = fdn_json_plain_string(value, offset, &part);
     if (byte == '"') {
         const fdn_text copy = fdn_text_copy(part.data, part.length);
@@ -4023,6 +4299,16 @@ uint64_t foundation_text_json_plain(const fdn_string *value, uint64_t *offset, f
         *result = copy;
     }
     return byte;
+}
+
+uint64_t foundation_text_json_plain(const fdn_string *value, uint64_t *offset, fdn_text *result) {
+#if defined(FDN_JSON_SHORT_STRING)
+    if (value != NULL && offset != NULL && result != NULL &&
+        fdn_json_short_string(value, offset, result)) {
+        return '"';
+    }
+#endif
+    return fdn_json_long_string(value, offset, result);
 }
 
 #include "number_internal.h"
