@@ -289,12 +289,12 @@ task exchange(
     Value else error { return .Err(.Network(error = error)) }
     const reading = spawn readAnswer(
         own networkLease {
-            reader = Reader
-            writer = writer
-            pool = pool
-            place = place
-            reusable = kept
-        },
+        reader = Reader
+        writer = writer
+        pool = pool
+        place = place
+        reusable = kept
+    },
         headless,
         maximum,
         deadline
@@ -354,7 +354,7 @@ task readAnswer(
         const outcome = $reading.wait()
         const net.ReadLinesOutcome { Reader Lines End } = outcome
         active = Reader
-        const head = answerHeadFrom($Lines, End) else error { return .Err(error) }
+        const head = answerHeadFrom(Lines, End) else error { return .Err(error) }
         if head.status < 200 {
             if head.status == 101 || informational >= 8 || head.chunked || isKnown(head.length) {
                 return .Err(.InvalidResponse)
@@ -426,33 +426,38 @@ struct answerHead {
 
 // Reads the head of an answer from its lines. They are judged before the way their run ended.
 fn answerHeadFrom(
-    $values rows.Array<String>,
+    lines String,
     ended net.LinesEnd
 ) Result<own answerHead, NetworkError> {
-    var lines = values
-    const count = lines.Len()
-    if count == 0 return .Err(unfinishedHead(ended))
-    const status = parseStatus(lines[0]) else error { return .Err(error) }
+    const size = len(lines)
+    if size == 0 return .Err(unfinishedHead(ended))
+    const top = net.LineAt(lines, 0)
+    const status = parseStatus(lines, top.End) else error { return .Err(error) }
     var headers = collections.NewList<Header>()
     var length Option<u64> = .None
     var chunked = false
     var closes = false
     var keeps = false
-    for index in 1..count {
-        if index > 128 return .Err(.InvalidResponse)
-        const header = parseHeader(lines[index]) else error { return .Err(error) }
+    var place = top.Next
+    var count = 0
+    while place < size {
+        count += 1
+        if count > 128 return .Err(.InvalidResponse)
+        const line = net.LineAt(lines, place)
+        place = line.Next
+        const header = parseHeader(lines, line) else error { return .Err(error) }
         // The names that say where the body ends have these lengths.
-        const size = len(header.Name)
-        if size == 14 && equalFoldASCII(header.Name, "Content-Length") {
+        const width = len(header.Name)
+        if width == 14 && equalFoldASCII(header.Name, "Content-Length") {
             if isKnown(length) return .Err(.InvalidResponse)
             const value = parse.U64(header.Value) else { return .Err(.InvalidResponse) }
             length = .Some(value)
         }
-        if size == 17 && equalFoldASCII(header.Name, "Transfer-Encoding") {
+        if width == 17 && equalFoldASCII(header.Name, "Transfer-Encoding") {
             if chunked || !equalFoldASCII(header.Value, "chunked") return .Err(.UnsupportedFraming)
             chunked = true
         }
-        if size == 10 && equalFoldASCII(header.Name, "Connection") {
+        if width == 10 && equalFoldASCII(header.Name, "Connection") {
             if headerContainsToken(header.Value, "close") { closes = true }
             if headerContainsToken(header.Value, "keep-alive") { keeps = true }
         }
@@ -1099,7 +1104,7 @@ task readChunkedNetworkBody(
                 Value = .Err(.Source(error = .InvalidResponse))
             }
         }
-        const parsed = parseHeader(trailer) else error {
+        const parsed = parseHeader(trailer, wholeLine(trailer)) else error {
             discard error
             discard active
             discard activeTrailers
@@ -1337,8 +1342,8 @@ fn requiredLine(
     }
 }
 
-fn parseStatus(line [u8]) Result<i32, NetworkError> {
-    const size = len(line)
+// Reads the status line, which ends at a place of the text.
+fn parseStatus(line [u8], size usize) Result<i32, NetworkError> {
     if size < 12 || size > 12 && line[12] != 32 return .Err(.InvalidResponse)
     if !sameBytes(line[0..9], "HTTP/1.1 ") && !sameBytes(line[0..9], "HTTP/1.0 ") {
         return .Err(.InvalidResponse)
@@ -1360,10 +1365,15 @@ fn sameBytes(left [u8], right [u8]) bool {
     true
 }
 
-fn parseHeader(line String) Result<Header, NetworkError> {
-    const places = headerPlaces(line) else error { return .Err(error) }
-    const name = text.Slice(line, 0, places.name) else { return .Err(.InvalidResponse) }
-    const value = text.Slice(line, places.start, places.end) else { return .Err(.InvalidResponse) }
+fn wholeLine(line String) net.Line {
+    net.Line { Start = 0 End = len(line) Next = len(line) }
+}
+
+fn parseHeader(lines String, line net.Line) Result<Header, NetworkError> {
+    const places = headerPlaces(lines, line) else error { return .Err(error) }
+    const start = u64.From(line.Start)
+    const name = text.Slice(lines, start, places.name) else { return .Err(.InvalidResponse) }
+    const value = text.Slice(lines, places.start, places.end) else { return .Err(.InvalidResponse) }
     .Ok(Header { Name = name Value = value })
 }
 
@@ -1374,11 +1384,11 @@ struct headerPlace {
     end u64
 }
 
-fn headerPlaces(line [u8]) Result<headerPlace, NetworkError> {
-    const size = len(line)
-    var name usize = 0
+fn headerPlaces(line [u8], here net.Line) Result<headerPlace, NetworkError> {
+    const size = here.End
+    var name = here.Start
     while name < size && tokenByte(line[name]) { name += 1 }
-    if name == 0 || name == size || line[name] != 58 return .Err(.InvalidResponse)
+    if name == here.Start || name == size || line[name] != 58 return .Err(.InvalidResponse)
     var start = name + 1
     while start < size && optionalWhitespace(line[start]) { start += 1 }
     var end = size

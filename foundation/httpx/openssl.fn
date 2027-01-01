@@ -265,7 +265,7 @@ fn parseOpenSSLResponseHead($value String) Result<own responseHeadParts, TLSErro
         discard error
         return .Err(.ProtocolFailed)
     }
-    const status = parseStatus(statusLine) else error {
+    const status = parseStatus(statusLine, len(statusLine)) else error {
         discard error
         return .Err(.ProtocolFailed)
     }
@@ -298,26 +298,26 @@ fn parseOpenSSLHeaders(
         if end == 0 {
             complete = true
         } else {
-        const line = text.Slice(activeRemaining, 0, end) else error {
-            discard error
-            return .Err(.ProtocolFailed)
-        }
-        const next = text.Slice(
-            activeRemaining,
-            end + 2,
-            text.ByteLen(activeRemaining)
-        ) else error {
-            discard error
-            discard line
-            return .Err(.ProtocolFailed)
-        }
-        const header = parseHeader(line) else error {
-            discard error
-            discard next
-            return .Err(.ProtocolFailed)
-        }
-        activeHeaders.PushFront($header)
-        activeRemaining = next
+            const line = text.Slice(activeRemaining, 0, end) else error {
+                discard error
+                return .Err(.ProtocolFailed)
+            }
+            const next = text.Slice(
+                activeRemaining,
+                end + 2,
+                text.ByteLen(activeRemaining)
+            ) else error {
+                discard error
+                discard line
+                return .Err(.ProtocolFailed)
+            }
+            const header = parseHeader(line, wholeLine(line)) else error {
+                discard error
+                discard next
+                return .Err(.ProtocolFailed)
+            }
+            activeHeaders.PushFront($header)
+            activeRemaining = next
         }
     }
     activeHeaders.Reverse()

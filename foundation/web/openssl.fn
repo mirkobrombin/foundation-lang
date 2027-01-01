@@ -182,8 +182,6 @@ struct openSSLServerReader implements ServerReader {
         spawn readOpenSSLServerLines($self, limit, most)
     }
 
-    fn HasDeadlines(self) bool { false }
-
     fn ReadExact($self, length u64) Task<own ServerReadOutcome> {
         spawn readOpenSSLServerExact($self, length)
     }
@@ -332,9 +330,9 @@ task readOpenSSLServerLines(
 ) own ServerReadLinesOutcome {
     var activeReader = reader
     var handle = activeReader.Take()
-    var lines = rows.New<String>()
+    var lines = ""
     var ended net.LinesEnd = .Full
-    while u64.From(lines.Len()) < most {
+    for count in 0..usize.From(most) {
         var line = ""
         const status = readLineNative(handle, limit, &line)
         if status != 0 {
@@ -345,7 +343,8 @@ task readOpenSSLServerLines(
             ended = .Empty
             break
         }
-        lines.Push($line)
+        lines += line
+        lines += "\r\n"
     }
     const restored = own openSSLServerReader { handle = handle }
     own ServerReadLinesOutcome { Reader = restored Lines = lines End = ended }
