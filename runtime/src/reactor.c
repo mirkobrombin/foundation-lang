@@ -233,6 +233,8 @@ bool fdn_reactor_poll(fdn_reactor_operation **slot, void *context,
         fdn_panic_cstr("reactor operation count overflow");
     }
     ++reactor->operations;
+    /* The start and the thread that it leaves the work to can look for the operation here. */
+    *slot = operation;
     if (fdn_task_step_in_place()) {
         fdn_reactor_operation *outer = fdn_reactor_starting;
         fdn_reactor_starting = operation;
@@ -241,6 +243,7 @@ bool fdn_reactor_poll(fdn_reactor_operation **slot, void *context,
         fdn_reactor_starting = outer;
         if (over) {
             *status = operation->status;
+            *slot = NULL;
             fdn_dealloc(operation);
             fdn_reactor_release(reactor);
             return true;
@@ -249,7 +252,6 @@ bool fdn_reactor_poll(fdn_reactor_operation **slot, void *context,
         FDN_ENTER_GENERATED(start(context, operation));
     }
     /* Only this thread wakes the task, so it can park after the start. */
-    *slot = operation;
     fdn_task_park_current(operation, NULL, FDN_REACTOR_WAIT,
                           fdn_reactor_cancel_wait);
     operation->parked = true;
