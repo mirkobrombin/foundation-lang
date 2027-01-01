@@ -192,8 +192,9 @@ fn writeNativeProgramObject(
     // does not change it, and one with a single caller does not move there. An edit then compiles
     // few functions, and the tests take what the program has. An object that leaves the compiler is
     // finished, like a release.
-    const closed = program.release && !isLibrary && tests.len() == 0
-    if !program.release && lifetime != .Published {
+    const finished = program.release || lifetime == .Published
+    const closed = finished && !isLibrary && tests.len() == 0
+    if !finished {
         i = 0
         while i < program.shared.len() {
             program.shared.set(i, true)
