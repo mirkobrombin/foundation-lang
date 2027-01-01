@@ -12,7 +12,13 @@ fn nativeRecover(&machine nativeMachine) bool {
 }
 
 /// Report a function once and drop what its unfinished body left behind.
-fn nativeRejectFunction(&machine nativeMachine, &function firFunction) bool {
+fn nativeRejectFunction(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) bool {
+    // A build that reuses the earlier one starts over with every body, so this is no finding yet.
+    if program.missed return false
     machine.rejected += 1
     const place = replace machine.refusal with .None else { function.sourceSpan }
     const reason = if place.offset == function.sourceSpan.offset {
@@ -58,7 +64,7 @@ fn nativeProgramEntry(
     target = nativeCallTarget { address = machine.stream.len() + 1 }
     discard machine.looks.add(id * 4294967296 + resumeComplete())
     if !nativeEmitUnit(&machine, &program, &function, id, input, &target) &&
-        !nativeRejectFunction(&machine, &function) return false
+        !nativeRejectFunction(&machine, &program, &function) return false
     machine.entry = target.address - 1
     true
 }

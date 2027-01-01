@@ -84,6 +84,7 @@ file(WRITE "${damaged}" "incomplete")
 # The kept plans hold every function. Without them each one is read from its fragment.
 check_reuse(4 0 17)
 file(WRITE "${cache}/native-v2/plans" "incomplete")
+file(REMOVE "${cache}/native-v2/resume-program")
 check_reuse(3 1 17)
 check_reuse(4 0 17)
 file(SHA256 "${damaged}" repaired)
