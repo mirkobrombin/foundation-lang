@@ -97,8 +97,19 @@ foreach(source IN LISTS freestanding)
 endforeach()
 
 # These projects use language features that the historical compiler lacks, so
-# only the self-hosted compiler checks them, and it must accept them.
-file(STRINGS "${ROOT}/tests/fixtures/selfhost-projects.txt" updated_projects)
+# only the self-hosted compiler checks them, and it must accept them. One with
+# a diagnostic after its name must be rejected, and its errors begin with that.
+set(updated_projects "")
+file(STRINGS "${ROOT}/tests/fixtures/selfhost-projects.txt" project_entries)
+foreach(entry IN LISTS project_entries)
+    string(FIND "${entry}" "|" separator)
+    string(SUBSTRING "${entry}" 0 "${separator}" name)
+    list(APPEND updated_projects "${name}")
+    if(NOT separator EQUAL -1)
+        math(EXPR start "${separator} + 1")
+        string(SUBSTRING "${entry}" "${start}" -1 "updated_project_${name}")
+    endif()
+endforeach()
 
 function(check_updated_project name)
     file(REMOVE_RECURSE "${project_copy}")
@@ -109,6 +120,14 @@ function(check_updated_project name)
         OUTPUT_VARIABLE output
         ERROR_VARIABLE error
     )
+    if(DEFINED "updated_project_${name}")
+        string(FIND "${error}" "${updated_project_${name}}" found)
+        if(NOT status EQUAL 1 OR NOT output STREQUAL "" OR NOT found EQUAL 0)
+            message(FATAL_ERROR "projects/${name} expected ${updated_project_${name}}, "
+                "exited with ${status}:\n${output}${error}")
+        endif()
+        return()
+    endif()
     if(NOT status EQUAL 0 OR NOT output STREQUAL "" OR NOT error STREQUAL "")
         message(FATAL_ERROR
             "projects/${name} expected no diagnostics, exited with ${status}:\n${output}${error}")
