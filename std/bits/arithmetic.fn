@@ -52,6 +52,15 @@ struct Wide {
 
 // Multiplies two numbers and keeps all 128 bits.
 fn MulWide(left u64, right u64) Wide {
+    Wide {
+        High = MulHigh(left, right)
+        Low = Mul(left, right)
+    }
+}
+
+// Multiplies two numbers and keeps the highest 64 of the 128 bits.
+@compiler.Operation(.MultiplyHigh)
+fn MulHigh(left u64, right u64) u64 {
     const a = left >> 32
     const b = left & 0xFFFFFFFF
     const c = right >> 32
@@ -59,10 +68,7 @@ fn MulWide(left u64, right u64) Wide {
     const low = b * d
     const first = a * d + (low >> 32)
     const second = b * c + (first & 0xFFFFFFFF)
-    Wide {
-        High = a * c + (first >> 32) + (second >> 32)
-        Low = ((second & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF)
-    }
+    a * c + (first >> 32) + (second >> 32)
 }
 
 // What a division gives.

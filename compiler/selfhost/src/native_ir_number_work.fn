@@ -41,6 +41,7 @@ fn irNumberCall(
         Ones: .Some(irBitWork(&b, value, 7, false))
         HashWord: .Some(irHashWord(&b, value, words.at(1), words.at(2)))
         SameBytes: .Some(irSameBytes(&b, value, words.at(1)))
+        MultiplyHigh: .Some(irProductAbove(&b, value, words.at(1)))
         _: .None
     }
 }
@@ -148,14 +149,49 @@ fn irHashWord(&b irBuilder, value irValue, first irValue, second irValue) irValu
     })
 }
 
-/// Join the halves of the product of two words: MUL leaves them in RAX and RDX.
+/// The upper half of the product of two words.
+fn irProductAbove(&b irBuilder, left irValue, right irValue) irValue {
+    if !b.unit.arm {
+        const held = irMaterialize(&b, left)
+        const factor = irMaterialize(&b, right)
+        return b.define(irInstruction {
+            operation = .Bits
+            left = held.register
+            right = factor.register
+            condition = 10
+        })
+    }
+    // The same steps as std.bits.MulWide.
+    const half = irValue { literal = 32 }
+    const mask = irValue { literal = 4294967295 }
+    const upper = flowCompute(&b, .ShiftRight, left, half)
+    const lower = flowCompute(&b, .And, left, mask)
+    const high = flowCompute(&b, .ShiftRight, right, half)
+    const low = flowCompute(&b, .And, right, mask)
+    const least = flowCompute(&b, .Multiply, lower, low)
+    const carried = flowCompute(&b, .ShiftRight, least, half)
+    const crossed = flowCompute(&b, .Multiply, upper, low)
+    const first = flowCompute(&b, .Add, crossed, carried)
+    const rest = flowCompute(&b, .And, first, mask)
+    const other = flowCompute(&b, .Multiply, lower, high)
+    const second = flowCompute(&b, .Add, other, rest)
+    const most = flowCompute(&b, .Multiply, upper, high)
+    const above = flowCompute(&b, .ShiftRight, first, half)
+    const sum = flowCompute(&b, .Add, most, above)
+    const last = flowCompute(&b, .ShiftRight, second, half)
+    flowCompute(&b, .Add, sum, last)
+}
+
+/// Join the halves of the product of two words: MUL leaves them in RAX and RDX. With the condition
+/// 10 the upper one is the result.
 fn irWriteFolded(&w irWriter, &machine nativeMachine, item irInstruction) void {
     irFetch(&w, &machine, item.left, 0)
     const factor = irSource(&w, &machine, item.right, 1)
     irRegisters(&machine, true, false, 0xf7, 1, 4, factor)
-    irRegisters(&machine, true, false, 0x31, 1, 2, 0)
+    const upper = item.condition == 10
+    if !upper { irRegisters(&machine, true, false, 0x31, 1, 2, 0) }
     const target = irTarget(&w, item.target)
-    irMoveRegister(&machine, target, 0)
+    irMoveRegister(&machine, target, if upper { 2 } else { 0 })
     irKeep(&w, &machine, item.target, target)
 }
 
@@ -166,7 +202,7 @@ fn irWriteBitWork(&w irWriter, &machine nativeMachine, item irInstruction) void 
         irWriteSameBytes(&w, &machine, item)
         return
     }
-    if item.condition == 4 {
+    if item.condition == 4 || item.condition == 10 {
         irWriteFolded(&w, &machine, item)
         return
     }

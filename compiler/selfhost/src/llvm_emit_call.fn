@@ -649,6 +649,17 @@ fn llvmEmitNumberWork(
         const byte = llvmOrderedArgument(&call, &values, 1)
         return llvmEmitSameBytes(&builder, &state, value, byte)
     }
+    if match work { MultiplyHigh: true _: false } {
+        const wide = llvmWiden(&builder, &state, value)
+        const factor = llvmWiden(&builder, &state, llvmOrderedArgument(&call, &values, 1))
+        const all = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, all + " = mul i128 " + wide + ", " + factor)
+        const above = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, above + " = lshr i128 " + all + ", 64")
+        const half = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, half + " = trunc i128 " + above + " to i64")
+        return half
+    }
     // The same steps as foundation_runtime_hash_word.
     const first = llvmOrderedArgument(&call, &values, 1)
     const hidden = llvmWordStep(&builder, &state, "xor", value, first)

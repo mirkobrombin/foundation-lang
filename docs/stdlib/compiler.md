@@ -58,6 +58,7 @@ enum Work {
     First
     HashWord
     SameBytes
+    MultiplyHigh
 }
 
 attribute Operation(work Work) targets(fn, method)

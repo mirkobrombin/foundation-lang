@@ -29,6 +29,7 @@ fn Mul(left u64, right u64) u64
 fn Add32(left u64, right u64) u64
 fn Mul32(left u64, right u64) u64
 fn MulWide(left u64, right u64) Wide
+fn MulHigh(left u64, right u64) u64
 fn DivWide(high u64, low u64, by u64) Division
 fn Left(value u64, by u64) u64
 fn Right(value u64, by u64) u64
@@ -50,8 +51,8 @@ fn Index(position u64) usize
 ```
 
 `Add32`, `Mul32`, `Left32` and `Right32` work on the lowest 32 bits. `MulWide` returns the whole
-product, and `DivWide` divides 128 bits by 64. `Left` and `Right` rotate. `LeadingZeros` and
-`TrailingZeros` give 64 for zero. `Log2` is an estimate multiplied by 256.
+product, `MulHigh` its upper half, and `DivWide` divides 128 bits by 64. `Left` and `Right` rotate.
+`LeadingZeros` and `TrailingZeros` give 64 for zero. `Log2` is an estimate multiplied by 256.
 
 The `Read` functions take a number from its bytes, the lowest byte first, at any position of the
 data. They panic when the data ends before the number does.
