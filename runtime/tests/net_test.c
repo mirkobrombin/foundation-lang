@@ -9,6 +9,60 @@ static void require(bool condition) {
     }
 }
 
+/* Sends from one socket of an address to another one and tells how the send ended. */
+static int32_t send_to_host(const fdn_string *address, const fdn_string *host) {
+    const fdn_string text = fdn_string_static("host", 4);
+    fdn_string from = fdn_string_static("", 0);
+    uint64_t receiver = 0;
+    uint64_t sender = 0;
+    uint64_t receiver_port = 0;
+    uint64_t sender_port = 0;
+    uint64_t received = 0;
+    uint64_t received_port = 0;
+    require(foundation_runtime_net_datagram_open(address, 0, false, &receiver,
+                                                 &receiver_port) == 0);
+    require(foundation_runtime_net_datagram_open(address, 0, false, &sender, &sender_port) == 0);
+    uint64_t payload = foundation_runtime_bytes_from_text(&text);
+    const int32_t status =
+        foundation_runtime_net_datagram_send(sender, host, receiver_port, payload);
+    foundation_runtime_bytes_close(&payload);
+    if (status == 0) {
+        require(foundation_runtime_net_datagram_receive(
+                    receiver, UINT64_C(32),
+                    foundation_runtime_time_monotonic_nanoseconds() + UINT64_C(1000000000),
+                    &received, &from, &received_port) == 0);
+        require(received_port == sender_port);
+        require(fdn_string_equal(from, *address));
+        foundation_runtime_bytes_close(&received);
+        fdn_string_drop(&from);
+    }
+    foundation_runtime_net_datagram_close(&sender);
+    foundation_runtime_net_datagram_close(&receiver);
+    return status;
+}
+
+static void check_datagram_hosts(void) {
+    const fdn_string loopback = fdn_string_static("127.0.0.1", 9);
+    const fdn_string loopback6 = fdn_string_static("::1", 3);
+    const fdn_string long_loopback6 = fdn_string_static("0:0:0:0:0:0:0:1", 15);
+    const fdn_string name = fdn_string_static("localhost", 9);
+    uint64_t handle = 0;
+    uint64_t port = 0;
+    require(send_to_host(&loopback, &loopback) == 0);
+    require(send_to_host(&loopback, &name) == 0);
+    require(send_to_host(&loopback, &loopback6) == 2);
+#if !defined(_WIN32)
+    /* Only the resolver reads a short form. */
+    const fdn_string short_loopback = fdn_string_static("127.1", 5);
+    require(send_to_host(&loopback, &short_loopback) == 0);
+#endif
+    /* A system without IPv6 has no such address. */
+    if (foundation_runtime_net_datagram_open(&loopback6, 0, false, &handle, &port) != 0) return;
+    foundation_runtime_net_datagram_close(&handle);
+    require(send_to_host(&loopback6, &loopback6) == 0);
+    require(send_to_host(&loopback6, &long_loopback6) == 0);
+}
+
 int main(void) {
     const size_t baseline = fdn_live_allocations();
     const fdn_string host = fdn_string_static("127.0.0.1", 9);
@@ -126,6 +180,7 @@ int main(void) {
     require(foundation_runtime_net_datagram_join_ipv4(sender, &multicast) == 0);
     foundation_runtime_net_datagram_close(&sender);
     foundation_runtime_net_datagram_close(&receiver);
+    check_datagram_hosts();
     require(foundation_runtime_net_live_datagrams() == 0);
 
     require(foundation_runtime_net_local_addresses_open(
