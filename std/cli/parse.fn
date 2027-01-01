@@ -1,0 +1,668 @@
+package std.cli
+
+import std.array
+import std.env
+import std.map
+import std.parse
+import std.text
+
+// What the arguments of a program ask for.
+enum Outcome {
+    // A command is to run, with these values.
+    Run(Given)
+    // The help or the version is to be shown.
+    Show(String)
+    // The arguments are wrong. The text tells why, for the standard error.
+    Wrong(String)
+}
+
+// The values that a program was given.
+struct Given {
+    path String
+    values map.Map<String, array.Array<String>>
+    counts map.Map<String, i32>
+
+    // Returns the names of the commands that were given, with spaces between
+    // them, such as `remote add`. It is empty when there was none.
+    fn Command(self) String {
+        text.Copy(self.path)
+    }
+
+    // Tells whether an option or argument was given, and not filled from the
+    // environment or a default.
+    fn Has(self, name String) bool {
+        self.Count(name) > 0
+    }
+
+    // Tells whether a switch is on.
+    fn On(self, name String) bool {
+        self.Text(name) == "true"
+    }
+
+    // Counts how often an option was given, for switches such as `-vv`.
+    fn Count(self, name String) i32 {
+        const count = self.counts.Get(name, sameCount) else {
+            return 0
+        }
+        count
+    }
+
+    // Returns the value of an option or argument, the last one when there are
+    // several. It is empty when there is none.
+    fn Text(self, name String) String {
+        const at = self.values.Find(name) else { return "" }
+        const count = self.values[at].Len()
+        if count == 0 return ""
+        text.Copy(self.values[at][count - 1])
+    }
+
+    // Returns all values of an option or argument, in order.
+    fn All(self, name String) array.Array<String> {
+        const at = self.values.Find(name) else { return array.New<String>() }
+        var out = array.New<String>()
+        for value in self.values[at] {
+            out.Push(text.Copy(value))
+        }
+        out
+    }
+
+    // Returns the value of an integer, or nothing when there is none.
+    fn Integer(self, name String) Option<i64> {
+        const value = parse.I64(self.Text(name)) else {
+            return .None
+        }
+        .Some(value)
+    }
+
+    // Returns the value of a number, or nothing when there is none.
+    fn Number(self, name String) Option<f64> {
+        const value = parse.F64(self.Text(name)) else {
+            return .None
+        }
+        .Some(value)
+    }
+}
+
+fn wordAt(words array.Array<String>, index usize) Option<String> {
+    if index >= words.Len() return .None
+    .Some(text.Copy(words[index]))
+}
+
+fn sameCount(count i32) i32 {
+    count
+}
+
+// The arguments of a program while they are read.
+struct parser {
+    words array.Array<String>
+    at usize
+    // Tells whether `--` was there, after which nothing is an option.
+    raw bool
+    program String
+    path String
+    version String
+    // Holds the options of all commands so far, the innermost last.
+    flags array.Array<Flag>
+    // Counts the options that come from outside the command being read.
+    outer usize
+    values map.Map<String, array.Array<String>>
+    counts map.Map<String, i32>
+    done Option<Outcome>
+
+    fn stop(&self, $outcome Outcome) void {
+        self.done = .Some(outcome)
+    }
+
+    fn title(self) String {
+        if self.path == "" return text.Copy(self.program)
+        self.program + " " + self.path
+    }
+
+    fn wrong(&self, reason String) void {
+        if self.done.IsSome() return
+        const told = self.program + ": " + reason + "\nTry '" + self.title() +
+            " --help'.\n"
+        self.stop(.Wrong(told))
+    }
+
+    fn next(&self) Option<String> {
+        const word = wordAt(self.words, self.at) else {
+            return .None
+        }
+        self.at += 1
+        .Some(word)
+    }
+
+    fn enter(&self, command Command) void {
+        self.outer = self.flags.Len()
+        if command.version != "" {
+            self.version = text.Copy(command.version)
+        }
+        for flag in command.flags {
+            const copy = copyFlag(flag)
+            self.flags.Push($copy)
+        }
+    }
+
+    // Reads the arguments of a command and of those inside it.
+    fn level(&self, command Command, look fn(String) Option<String>) void {
+        self.enter(command)
+        var placed = array.New<String>()
+        while self.done.IsNone() {
+            const word = self.next() else {
+                self.finish(command, placed, look)
+                return
+            }
+            if !self.raw && word == "--" {
+                self.raw = true
+                continue
+            }
+            if !self.raw && self.isFlag(word) {
+                self.flag(command, word)
+                continue
+            }
+            if placed.IsEmpty() && !self.raw && !command.commands.IsEmpty() {
+                if self.inner(command, word, look) return
+            }
+            placed.Push(text.Copy(word))
+        }
+    }
+
+    // Goes on with the command inside this one that a word names. Returns
+    // false when it names none, and the word may be an argument.
+    fn inner(
+        &self,
+        command Command,
+        word String,
+        look fn(String) Option<String>
+    ) bool {
+        const index = command.command(word)
+        if index < command.commands.Len() {
+            self.path = joined(self.path, word)
+            self.level(command.commands[index], look)
+            return true
+        }
+        if word == "help" {
+            self.helpFor(command)
+            return true
+        }
+        if !command.arguments.IsEmpty() return false
+        self.wrong(
+            "unknown command \"" + word + "\"" +
+            hint(word, commandNames(command), "")
+        )
+        true
+    }
+
+    // Shows the help of the command that the words left name.
+    fn helpFor(&self, command Command) void {
+        const word = self.next() else {
+            discard self.shows(command, "help")
+            return
+        }
+        const index = command.command(word)
+        if index == command.commands.Len() {
+            self.wrong("unknown command \"" + word + "\"")
+            return
+        }
+        self.path = joined(self.path, word)
+        self.enter(command.commands[index])
+        self.helpFor(command.commands[index])
+    }
+
+    // Reports whether a word is an option. A number below zero is not, unless
+    // there is an option with that digit.
+    fn isFlag(self, word String) bool {
+        if byteOf(word, 0) != 45 || text.ByteLen(word) == 1 return false
+        const code = byteOf(word, 1)
+        if code < 48 || code > 57 return true
+        self.find(sliceOf(word, 1, 2), true).IsSome()
+    }
+
+    // Finds an option by its long or short name, the innermost first.
+    fn find(self, name String, short bool) Option<Flag> {
+        var out Option<Flag> = .None
+        for flag in self.flags {
+                const long = !short && text.Equal(flag.Name, name)
+                if long || (short && text.Equal(flag.Short, name)) {
+                    out = .Some(copyFlag(flag))
+                }
+            }
+        out
+    }
+
+    fn flag(&self, command Command, word String) void {
+        if !text.StartsWith(word, "--") {
+            self.letters(command, word)
+            return
+        }
+        var name = after(word, 2)
+        var value Option<String> = .None
+        match text.Find(name, "=") {
+            Some(cut): {
+                value = .Some(after(name, cut + 1))
+                name = sliceOf(name, 0, cut)
+            }
+            None: {}
+        }
+        const flag = self.find(name, false) else {
+            if !self.shows(command, name) {
+                self.wrong(
+                    "unknown option --" + name +
+                    hint(name, flagNames(self.flags), "--")
+                )
+            }
+            return
+        }
+        self.take(flag, $value)
+    }
+
+    // Answers the options that every program has.
+    fn shows(&self, command Command, name String) bool {
+        if name == "help" || name == "h" {
+            const shown = helpText(
+                command,
+                self.title(),
+                self.flags,
+                self.outer,
+                self.version != ""
+            )
+            self.stop(.Show(shown))
+            return true
+        }
+        if self.version == "" || (name != "version" && name != "V") {
+            return false
+        }
+        self.stop(.Show(self.program + " " + self.version + "\n"))
+        true
+    }
+
+    // Reads short options, which can share one dash. The rest of the word
+    // belongs to the first that takes a value.
+    fn letters(&self, command Command, word String) void {
+        const size = text.ByteLen(word)
+        var at u64 = 1
+        while at < size && self.done.IsNone() {
+            const end = at + letterSize(byteOf(word, at))
+            const letter = sliceOf(word, at, end)
+            const flag = self.find(letter, true) else {
+                if !self.shows(command, letter) {
+                    self.wrong("unknown option -" + letter)
+                }
+                return
+            }
+            if flag.Kind != .Switch && end < size {
+                const equals = byteOf(word, end) == 61
+                const start = end + 1 if equals else end
+                const rest Option<String> = .Some(after(word, start))
+                self.take(flag, $rest)
+                return
+            }
+            const none Option<String> = .None
+            self.take(flag, $none)
+            at = end
+        }
+    }
+
+    fn take(&self, flag Flag, $value Option<String>) void {
+        const name = "--" + flag.Name
+        if flag.Kind == .Switch {
+            if value.IsSome() {
+                self.wrong("option " + name + " takes no value")
+                return
+            }
+            self.count(flag.Name)
+            self.clear(flag.Name)
+            self.put(flag.Name, "true")
+            return
+        }
+        var found = value
+        if found.IsNone() {
+            found = self.next()
+        }
+        const given = found else {
+            self.wrong("option " + name + " needs a value")
+            return
+        }
+        self.count(flag.Name)
+        const times = self.counts.Get(flag.Name, sameCount) else {
+            return
+        }
+        if times > 1 && !flag.Repeated {
+            self.wrong("option " + name + " is there twice")
+            return
+        }
+        self.check(name, given, flag.Kind, flag.Choices)
+        self.put(flag.Name, given)
+    }
+
+    fn check(
+        &self,
+        name String,
+        value String,
+        kind Kind,
+        choices String
+    ) void {
+        var wanted = ""
+        if kind == .Integer && !isInteger(value) {
+            wanted = "a whole number"
+        }
+        if kind == .Number && !isNumber(value) {
+            wanted = "a number"
+        }
+        if choices != "" && !hasChoice(choices, value) {
+            wanted = "one of " + spaced(choices)
+        }
+        if wanted != "" {
+            self.wrong(name + " must be " + wanted + ", not \"" + value + "\"")
+        }
+    }
+
+    fn count(&self, name String) void {
+        const at = self.counts.Place(text.Copy(name), 0)
+        self.counts[at] += 1
+    }
+
+    fn clear(&self, name String) void {
+        discard self.values.Remove(name)
+    }
+
+    fn put(&self, name String, value String) void {
+        const at = self.values.Place(text.Copy(name), array.New<String>())
+        self.values[at].Push(text.Copy(value))
+    }
+
+    // Checks and completes what was given once no word is left.
+    fn finish(
+        &self,
+        command Command,
+        placed array.Array<String>,
+        look fn(String) Option<String>
+    ) void {
+        if placed.IsEmpty() && command.arguments.IsEmpty() &&
+            !command.commands.IsEmpty() {
+            self.wrong("a command is needed")
+            return
+        }
+        self.place(command, placed)
+        var flags = replace self.flags with array.New<Flag>()
+        for flag in flags {
+            self.fill(flag, look)
+        }
+        if self.done.IsSome() return
+        const values = replace self.values with map.NewText<array.Array<String>>()
+        const counts = replace self.counts with map.NewText<i32>()
+        self.stop(.Run(Given {
+            path = text.Copy(self.path)
+            values = values
+            counts = counts
+        }))
+    }
+
+    // Gives an option that is not there its value from the environment or its
+    // default.
+    fn fill(&self, flag Flag, look fn(String) Option<String>) void {
+        if self.values.Has(flag.Name) return
+        const name = "--" + flag.Name
+        if flag.Env != "" {
+            match look(flag.Env) {
+                Some(found): {
+                    self.fromOutside(flag, found)
+                    return
+                }
+                None: {}
+            }
+        }
+        if flag.Default != "" {
+            self.put(flag.Name, flag.Default)
+            return
+        }
+        if flag.Required {
+            self.wrong("option " + name + " is missing")
+        }
+    }
+
+    fn fromOutside(&self, flag Flag, found String) void {
+        if flag.Kind != .Switch {
+            self.check(flag.Env, found, flag.Kind, flag.Choices)
+            self.put(flag.Name, found)
+            return
+        }
+        if found == "1" || found == "true" {
+            self.put(flag.Name, "true")
+            return
+        }
+        if found != "" && found != "0" && found != "false" {
+            self.wrong(flag.Env + " must be true or false")
+        }
+    }
+
+    // Shares the words out to the arguments. One that takes many leaves
+    // enough for those after it.
+    fn place(&self, command Command, placed array.Array<String>) void {
+        var needed usize = 0
+        for argument in command.arguments {
+                if !argument.Optional {
+                    needed += 1
+                }
+            }
+        var at usize = 0
+        for argument in command.arguments {
+                if !argument.Optional {
+                    needed -= 1
+                }
+                var left = placed.Len() - at
+                left = left - needed if left > needed else 0
+                if left > 1 && !argument.Repeated {
+                    left = 1
+                }
+                self.fillArgument(argument, placed, at, left)
+                at += left
+            }
+        const extra = wordAt(placed, at) else {
+            return
+        }
+        self.wrong("unexpected argument \"" + extra + "\"")
+    }
+
+    fn fillArgument(
+        &self,
+        argument Argument,
+        placed array.Array<String>,
+        start usize,
+        count usize
+    ) void {
+        var index usize = 0
+        while index < count {
+            const word = wordAt(placed, start + index) else {
+                return
+            }
+            self.check(argument.Name, word, argument.Kind, argument.Choices)
+            self.count(argument.Name)
+            self.put(argument.Name, word)
+            index += 1
+        }
+        if count > 0 return
+        if argument.Default != "" {
+            self.put(argument.Name, argument.Default)
+            return
+        }
+        if !argument.Optional {
+            self.wrong(argument.Name + " is missing")
+        }
+    }
+}
+
+fn isInteger(value String) bool {
+    match parse.I64(value) {
+        Ok(number): true
+        Err(reason): false
+    }
+}
+
+fn isNumber(value String) bool {
+    match parse.F64(value) {
+        Ok(number): true
+        Err(reason): false
+    }
+}
+
+fn joined(path String, name String) String {
+    if path == "" return text.Copy(name)
+    path + " " + name
+}
+
+fn letterSize(code u64) u64 {
+    if code < 128 return 1
+    if code < 224 return 2
+    if code < 240 return 3
+    4
+}
+
+fn hasChoice(choices String, value String) bool {
+    var found = false
+    const choicesLeft = choicesOf(choices)
+    for choice in choicesLeft {
+            found = found || text.Equal(choice, value)
+        }
+    found
+}
+
+// Puts a space after every comma.
+fn spaced(choices String) String {
+    var out = ""
+    const parts = choicesOf(choices)
+    for index in 0..parts.Len() {
+ 
+            if index > 0 {
+                out += ", "
+            }
+            out += parts[index]
+        }
+    out
+}
+
+fn commandNames(command Command) array.Array<String> {
+    var out = array.New<String>()
+    for inner in command.commands {
+            out.Push(text.Copy(inner.name))
+        }
+    out
+}
+
+fn flagNames(flags array.Array<Flag>) array.Array<String> {
+    var out = array.New<String>()
+    for flag in flags {
+        out.Push(text.Copy(flag.Name))
+    }
+    out
+}
+
+// Asks whether the nearest name was meant, when one is near.
+fn hint(word String, names array.Array<String>, dashes String) String {
+    var best = text.ByteLen(word) / 3 + 1
+    var out = ""
+    for name in names {
+            const far = distance(word, name)
+            if far <= best && (out == "" || far < best) {
+                best = far
+                const start = "; did you mean " + text.Copy(dashes)
+                out = start + name + "?"
+            }
+        }
+    out
+}
+
+// Counts the bytes to add, take out, change or swap with their neighbour to
+// make one word from another.
+fn distance(left String, right String) u64 {
+    const width = text.ByteLen(right)
+    var older = array.New<u64>()
+    var above = array.New<u64>()
+    var at u64 = 0
+    while at <= width {
+        above.Push(at)
+        at += 1
+    }
+    var row u64 = 1
+    while row <= text.ByteLen(left) {
+        var line = array.New<u64>()
+        line.Push(row)
+        at = 1
+        while at <= width {
+            const place = usize.From(at)
+            const same = byteOf(left, row - 1) == byteOf(right, at - 1)
+            const step u64 = 0 if same else 1
+            var least = above[place - 1] + step
+            least = lesser(least, above[place] + 1)
+            least = lesser(least, line[place - 1] + 1)
+            if row > 1 && at > 1 && isSwap(left, right, row, at) {
+                least = lesser(least, older[place - 2] + 1)
+            }
+            line.Push(least)
+            at += 1
+        }
+        older = above
+        above = line
+        row += 1
+    }
+    above[usize.From(width)]
+}
+
+fn isSwap(left String, right String, row u64, at u64) bool {
+    byteOf(left, row - 1) == byteOf(right, at - 2) &&
+        byteOf(left, row - 2) == byteOf(right, at - 1)
+}
+
+fn lesser(left u64, right u64) u64
+{
+    if left < right return left
+    right
+}
+
+fn fromEnvironment(name String) Option<String> {
+    const found = env.Get(name) else {
+        return .None
+    }
+    found
+}
+
+methods Command {
+    // Reads the arguments of the program, and the environment where an option
+    // names a variable.
+    fn Parse(self, words [String]) Outcome {
+        self.ParseWith(words, fromEnvironment)
+    }
+
+    // Reads the arguments, and asks a function for the variables of the
+    // environment.
+    fn ParseWith(
+        self,
+        words [String],
+        look fn(String) Option<String>
+    ) Outcome {
+        var all = array.New<String>()
+        for word in words {
+            all.Push(text.Copy(word))
+        }
+        var work = parser {
+            words = all
+            at = 0
+            raw = false
+            program = text.Copy(self.name)
+            path = ""
+            version = ""
+            flags = array.New<Flag>()
+            outer = 0
+            values = map.NewText<array.Array<String>>()
+            counts = map.NewText<i32>()
+            done = .None
+        }
+        work.level(self, look)
+        const done = replace work.done with .None
+        const out = done else {
+            return .Wrong("")
+        }
+        out
+    }
+}

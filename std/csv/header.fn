@@ -1,0 +1,37 @@
+package std.csv
+
+import std.array
+import std.map
+import std.text
+
+// Finds the fields of a record by the names in the first one.
+struct Header {
+    places map.Map<String, usize>
+
+    // Counts the names.
+    fn Len(self) usize {
+        self.places.Len()
+    }
+
+    // Returns the field of a record under a name, or nothing when the name
+    // is unknown or the record is too short.
+    fn Field(self, record array.Array<String>, name String) Option<String> {
+        const place = self.places.Find(name) else {
+            return .None
+        }
+        const at = self.places[place]
+        if at >= record.Len() return .None
+        .Some(text.Copy(record[at]))
+    }
+}
+
+// Reads the names from a record. When a name repeats, the last field with it
+// is the one found.
+fn NewHeader(record array.Array<String>) Header {
+    var places = map.NewText<usize>()
+    for index in 0..record.Len() {
+ 
+        discard places.Set(text.Copy(record[index]), index)
+    }
+    Header { places = places }
+}

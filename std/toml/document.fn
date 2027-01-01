@@ -1,0 +1,200 @@
+package std.toml
+
+import std.array as rows
+import std.date as dates
+import std.parse
+import std.text
+
+// A TOML document. It keeps the text it was read from, so that a change
+// leaves everything else as it was written, comments and blank lines too.
+struct Document {
+    read reader
+
+    // Returns the document as text.
+    fn Text(self) String {
+        text.Copy(self.read.source)
+    }
+
+    // Returns the table of the whole document.
+    fn Root(self) Node {
+        Node { index = 0 }
+    }
+
+    // Finds a value by its path: keys joined by dots, quoted where TOML wants
+    // them quoted. A number picks a value of an array, counted from zero.
+    fn Find(self, path String) Option<Node> {
+        const keys = pathOf(path) else {
+            return .None
+        }
+        var index usize = 0
+        var step usize = 0
+        while step < keys.Len() {
+            index = self.child(index, keyAt(keys, step))
+            if index == 0 return .None
+            step += 1
+        }
+        .Some(Node { index = index })
+    }
+
+    fn child(self, index usize, key String) usize {
+        if self.read.tree.kind(index) != .Array {
+            return self.read.tree.namedText(self.read.source, index, key)
+        }
+        const place = parse.Usize(key) else {
+            return 0
+        }
+        self.read.tree.item(index, place)
+    }
+
+    // Finds the value of a table under a key, taken as it is.
+    fn Field(self, table Node, key String) Option<Node> {
+        const found = self.read.tree.namedText(self.read.source, table.index, key)
+        if found == 0 return .None
+        .Some(Node { index = found })
+    }
+
+    // Finds a value of an array by its place, counted from zero.
+    fn Item(self, array Node, place usize) Option<Node> {
+        const found = self.read.tree.item(array.index, place)
+        if found == 0 return .None
+        .Some(Node { index = found })
+    }
+
+    // Tells what a value is.
+    fn Kind(self, node Node) Kind {
+        self.read.tree.kind(node.index)
+    }
+
+    // Returns the key of a value in its table, empty in an array.
+    fn Key(self, node Node) String {
+        self.read.tree.key(self.read.source, node.index)
+    }
+
+    // Counts the values of a table or an array.
+    fn Len(self, node Node) usize {
+        self.read.tree.count(node.index)
+    }
+
+    // Visits the values of a table or an array in the order they are written.
+    fn Each(self, node Node, visit fn(Node) void) void {
+        var at = self.read.tree.first(node.index)
+        while at > 0 {
+            visit(Node { index = at })
+            at = self.read.tree.next(at)
+        }
+    }
+
+    // Returns the string a value is, or nothing when it is another kind.
+    fn AsString(self, node Node) Option<String> {
+        self.read.tree.text(self.read.source, node.index)
+    }
+
+    // Returns the integer a value is.
+    fn AsInteger(self, node Node) Option<i64> {
+        self.read.tree.whole(node.index)
+    }
+
+    // Returns the float a value is.
+    fn AsFloat(self, node Node) Option<f64> {
+        self.read.tree.real(node.index)
+    }
+
+    // Returns the boolean a value is.
+    fn AsBool(self, node Node) Option<bool> {
+        self.read.tree.truth(node.index)
+    }
+
+    // Returns the date and time with offset a value is.
+    fn AsStamp(self, node Node) Option<dates.Stamp> {
+        self.read.tree.moment(node.index)
+    }
+
+    // Returns the date and time without offset a value is. A date alone has
+    // the time zero, and a time alone the first of January 1970: `Kind`
+    // tells them apart.
+    fn AsLocal(self, node Node) Option<Local> {
+        self.read.tree.wall(node.index)
+    }
+
+    // Returns the string at a path, or nothing when there is none.
+    fn String(self, path String) Option<String> {
+        const node = self.Find(path) else {
+            return .None
+        }
+        self.AsString(node)
+    }
+
+    // Returns the integer at a path, or nothing when there is none.
+    fn Integer(self, path String) Option<i64> {
+        const node = self.Find(path) else {
+            return .None
+        }
+        self.AsInteger(node)
+    }
+
+    // Returns the float at a path, or nothing when there is none.
+    fn Float(self, path String) Option<f64> {
+        const node = self.Find(path) else {
+            return .None
+        }
+        self.AsFloat(node)
+    }
+
+    // Returns the boolean at a path, or nothing when there is none.
+    fn Bool(self, path String) Option<bool> {
+        const node = self.Find(path) else {
+            return .None
+        }
+        self.AsBool(node)
+    }
+}
+
+fn readerOf($source String) reader {
+    const size = text.ByteLen(source)
+    reader {
+        source = source
+        size = size
+        at = 0
+        wrong = ""
+        depth = 0
+        tree = newTree(size)
+        names = rows.New<u64>()
+    }
+}
+
+fn pathOf(path String) Result<rows.Array<String>, String> {
+    var from = readerOf(text.Copy(path))
+    const count = from.keys()
+    if from.at < from.size {
+        from.fail("expected a dot")
+    }
+    if from.failed() return .Err("path \"" + path + "\": " + from.wrong)
+    var keys = rows.New<String>()
+    var index usize = 0
+    while index < count {
+        keys.Push(from.shown(from.names[index * 2]))
+        index += 1
+    }
+    .Ok(keys)
+}
+
+// Reads a TOML 1.1 document, which every 1.0 document is too. The error
+// tells the line and column.
+fn Parse(source String) Result<Document, String> {
+    Take(text.Copy(source))
+}
+
+// Reads a document from a text that the caller needs no longer, so it is not in memory twice.
+fn Take($source String) Result<Document, String> {
+    // A place of the source has to fit in 31 bits.
+    if text.ByteLen(source) >= 2147483648 return .Err("the document is larger than 2 GiB")
+    var from = readerOf($source)
+    from.document()
+    if from.failed() return .Err(text.Copy(from.wrong))
+    .Ok(Document { read = from })
+}
+
+// Makes an empty document.
+fn New() Document {
+    Document { read = readerOf("") }
+}

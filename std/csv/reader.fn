@@ -1,0 +1,274 @@
+package std.csv
+
+import std.array
+import std.collections
+import std.format
+import std.text
+
+// Names what is wrong with a document.
+enum Kind {
+    // A quote stands inside a field that is not quoted.
+    BareQuote
+    // A quoted field goes on after its closing quote, or never closes.
+    OpenQuote
+    // A record has another number of fields than the first one.
+    FieldCount
+}
+
+// Tells what is wrong with a document and where.
+struct Problem {
+    // Holds what is wrong.
+    Kind Kind
+    // Holds the line, counted from one. A record with the wrong number of
+    // fields is placed at its first line.
+    Line u64
+    // Holds the byte within the line, counted from one.
+    Column u64
+
+    // Returns the problem as a sentence for people.
+    fn Text(self) String {
+        const reason = match self.Kind {
+            BareQuote: "quote inside a field that is not quoted"
+            OpenQuote: "quoted field without a proper end"
+            FieldCount: "wrong number of fields"
+        }
+        "line " + format.U64(self.Line) + ", column " +
+            format.U64(self.Column) + ": " + reason
+    }
+}
+
+// Chooses how documents are written.
+struct Options {
+    // Holds the byte between fields, an ASCII one.
+    Separator u64 = 44
+    // Holds the byte that starts a line to skip, zero for none.
+    Comment u64 = 0
+    // Drops blanks before a field.
+    TrimLeading bool = false
+    // Lets records have any number of fields.
+    AnyCount bool = false
+}
+
+// Reads records from a document that arrives in parts.
+//
+// Lines end with a line feed, with or without a carriage return before it.
+// Empty lines are skipped. Inside a quoted field a line end reads as one line
+// feed.
+struct Reader {
+    options Options
+    pending String
+    record array.Array<String>
+    // Holds what a quoted field has so far, while it spans lines.
+    open own text.Builder
+    inside bool
+    line u64
+    first u64
+    fields usize
+    ready own collections.Queue<array.Array<String>>
+    problem Option<Problem>
+
+    // Gives the reader the next part of the document.
+    fn Feed(&self, part String) void {
+        const size = text.ByteLen(part)
+        var start u64 = 0
+        while start < size {
+            const end = next(part, 10, start)
+            if end == size {
+                self.pending += slice(part, start, size)
+                return
+            }
+            const before = replace self.pending with ""
+            const whole = before + slice(part, start, end)
+            self.take(withoutReturn(whole), true)
+            start = end + 1
+        }
+    }
+
+    // Tells the reader that the document is over.
+    fn End(&self) void {
+        const last = replace self.pending with ""
+        if last != "" {
+            self.take(withoutReturn(last), false)
+        }
+        if self.inside {
+            self.inside = false
+            self.fail(.OpenQuote, text.ByteLen(last) + 1)
+        }
+    }
+
+    // Returns the next record that is complete, nothing when the reader
+    // needs more of the document, or what is wrong with it.
+    fn Next(&self) Result<Option<array.Array<String>>, Problem> {
+        match self.ready.Dequeue() {
+            Some(record): {
+                return .Ok(.Some(record))
+            }
+            None: {}
+        }
+        match self.problem {
+            Some(found): .Err(found)
+            None: .Ok(.None)
+        }
+    }
+
+    fn failed(self) bool {
+        match self.problem {
+            Some(found): true
+            None: false
+        }
+    }
+
+    fn fail(&self, kind Kind, column u64) void {
+        if self.failed() return
+        const line = self.line
+        self.problem = .Some(
+            Problem { Kind = kind Line = line Column = column }
+        )
+    }
+
+    // Reports whether a line outside a quoted field holds no record.
+    fn skips(self, line String) bool {
+        if self.inside return false
+        if line == "" return true
+        const comment = self.options.Comment
+        comment != 0 && byteAt(line, 0) == comment
+    }
+
+    // Reads one line. A line that ended with a line feed is ended.
+    fn take(&self, line String, ended bool) void {
+        if self.failed() return
+        self.line += 1
+        if self.skips(line) return
+        if !self.inside {
+            self.first = self.line
+        }
+        self.fieldsOf(line)
+        if self.failed() return
+        if !self.inside {
+            self.finish()
+            return
+        }
+        if ended {
+            self.open.Add("\n")
+        }
+    }
+
+    fn fieldsOf(&self, line String) void {
+        const size = text.ByteLen(line)
+        var at u64 = 0
+        while at <= size && !self.failed() {
+            if self.inside {
+                at = self.quoted(line, at)
+            } else {
+                at = self.plain(line, at)
+            }
+        }
+    }
+
+    // Reads a field from where it starts. Returns where the next one starts,
+    // past the line when there is none.
+    fn plain(&self, line String, from u64) u64 {
+        var start = from
+        while self.options.TrimLeading && isBlank(byteAt(line, start)) {
+            start += 1
+        }
+        if byteAt(line, start) == 34 {
+            self.inside = true
+            discard self.open.Take()
+            return self.quoted(line, start + 1)
+        }
+        const separator = self.options.Separator
+        const end = next(line, separator, start)
+        const quote = next(line, 34, start)
+        if quote < end {
+            self.fail(.BareQuote, quote + 1)
+            return end
+        }
+        self.record.Push(slice(line, start, end))
+        end + 1
+    }
+
+    // Reads the rest of a quoted field that lies on a line.
+    fn quoted(&self, line String, from u64) u64 {
+        const size = text.ByteLen(line)
+        var start = from
+        while true {
+            const quote = next(line, 34, start)
+            self.open.Add(slice(line, start, quote))
+            if quote == size return size + 1
+            const after = byteAt(line, quote + 1)
+            if quote + 1 == size || after == self.options.Separator {
+                const value = self.open.Take()
+                self.inside = false
+                self.record.Push($value)
+                return quote + 2
+            }
+            if after != 34 {
+                self.fail(.OpenQuote, quote + 1)
+                return size + 1
+            }
+            self.open.Add("\"")
+            start = quote + 2
+        }
+        size + 1
+    }
+
+    fn finish(&self) void {
+        const record = replace self.record with array.New<String>()
+        const count = record.Len()
+        if self.fields == 0 {
+            self.fields = count
+        }
+        if count != self.fields && !self.options.AnyCount {
+            self.line = self.first
+            self.fail(.FieldCount, 1)
+            return
+        }
+        self.ready.Enqueue($record)
+    }
+}
+
+// Starts reading a document written with commas.
+fn NewReader() Reader {
+    NewReaderWith(Options {})
+}
+
+// Starts reading a document written as the options say.
+fn NewReaderWith(options Options) Reader {
+    Reader {
+        options = options
+        pending = ""
+        record = array.New<String>()
+        open = text.NewBuilder()
+        inside = false
+        line = 0
+        first = 0
+        fields = 0
+        ready = collections.NewQueue<array.Array<String>>()
+        problem = .None
+    }
+}
+
+// Reads every record of a document written as the options say.
+fn Parse(
+    value String,
+    options Options
+) Result<array.Array<array.Array<String>>, Problem> {
+    var reader = NewReaderWith(options)
+    reader.Feed(value)
+    reader.End()
+    var out = array.New<array.Array<String>>()
+    var more = true
+    while more {
+        const found = reader.Next() else problem {
+            return .Err(problem)
+        }
+        match found {
+            Some(record): out.Push($record)
+            None: {
+                more = false
+            }
+        }
+    }
+    .Ok(out)
+}

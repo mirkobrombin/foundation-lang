@@ -1,0 +1,44 @@
+package std.csv
+
+import std.text
+
+fn byteAt(value String, index u64) u64 {
+    const code = text.ByteAt(value, index) else {
+        return 0
+    }
+    code
+}
+
+fn slice(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else {
+        return ""
+    }
+    part
+}
+
+fn isBlank(code u64) bool
+{
+    if code == 32 return true
+    if code == 9 return true
+    false
+}
+
+// Returns where a byte first appears at or after a position, or the length
+// of the text.
+fn next(value String, code u64, from u64) u64 {
+    const size = text.ByteLen(value)
+    var index = from
+    while index < size {
+        if byteAt(value, index) == code return index
+        index += 1
+    }
+    size
+}
+
+fn withoutReturn(line String) String {
+    const size = text.ByteLen(line)
+    if size > 0 && byteAt(line, size - 1) == 13 {
+        return slice(line, 0, size - 1)
+    }
+    text.Copy(line)
+}

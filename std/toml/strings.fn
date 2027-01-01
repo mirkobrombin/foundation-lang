@@ -1,0 +1,223 @@
+package std.toml
+
+import std.text
+
+methods reader {
+    fn string(&self) String {
+        if self.follows("\"\"\"") return self.longBasic()
+        if self.follows("'''") return self.longLiteral()
+        if self.peek() == 34 return self.basic()
+        self.literal()
+    }
+
+    fn literal(&self) String {
+        self.at += 1
+        const start = self.at
+        while self.peek() != 39 && !self.failed() {
+            const stop = plainEnd(self.source, self.at, 39)
+            if stop != self.at {
+                self.at = stop
+                continue
+            }
+            self.plain()
+        }
+        const out = self.part(start, self.at)
+        self.at += 1
+        out
+    }
+
+    // Steps over one byte of a string of one line.
+    fn plain(&self) void {
+        const code = self.peek()
+        if code == -1 || code == 10 {
+            self.fail("string is not closed")
+            return
+        }
+        if isForbidden(code) {
+            self.fail("string holds a control character")
+            return
+        }
+        self.at += 1
+    }
+
+    fn basic(&self) String {
+        self.at += 1
+        var out = text.NewBuilder()
+        var start = self.at
+        while self.peek() != 34 && !self.failed() {
+            const stop = plainEnd(self.source, self.at, 34)
+            if stop != self.at {
+                self.at = stop
+                continue
+            }
+            if self.peek() != 92 {
+                self.plain()
+                continue
+            }
+            out.Add(self.part(start, self.at) + self.escape())
+            start = self.at
+        }
+        out.Add(self.part(start, self.at))
+        self.at += 1
+        out.Take()
+    }
+
+    // Steps over one byte or line end of a string of several lines.
+    fn plainLong(&self) void {
+        if self.lineEnd() return
+        const code = self.peek()
+        if code == -1 {
+            self.fail("string is not closed")
+            return
+        }
+        if isForbidden(code) {
+            self.fail("string holds a control character")
+            return
+        }
+        self.at += 1
+    }
+
+    // Skips the quotes that end a string of several lines. Up to two more
+    // right before them belong to the string.
+    fn closing(&self, quotes String, code i32) u64 {
+        if !self.follows(quotes) return 0
+        var extra u64 = 0
+        while extra < 2 && self.ahead(3 + extra) == code {
+            extra += 1
+        }
+        self.at += extra
+        3
+    }
+
+    fn longLiteral(&self) String {
+        self.at += 3
+        discard self.lineEnd()
+        const start = self.at
+        while !self.failed() {
+            if self.closing("'''", 39) > 0 {
+                const out = self.part(start, self.at)
+                self.at += 3
+                return out
+            }
+            self.plainLong()
+        }
+        ""
+    }
+
+    fn longBasic(&self) String {
+        self.at += 3
+        discard self.lineEnd()
+        var out = text.NewBuilder()
+        var start = self.at
+        while !self.failed() {
+            if self.closing("\"\"\"", 34) > 0 {
+                out.Add(self.part(start, self.at))
+                self.at += 3
+                return out.Take()
+            }
+            if self.peek() != 92 {
+                self.plainLong()
+                continue
+            }
+            out.Add(self.part(start, self.at))
+            if !self.joinedLine() {
+                out.Add(self.escape())
+            }
+            start = self.at
+        }
+        ""
+    }
+
+    // Skips a backslash at the end of a line with all the space after it.
+    fn joinedLine(&self) bool {
+        const start = self.at
+        self.at += 1
+        self.blanks()
+        if !self.lineEnd() {
+            self.at = start
+            return false
+        }
+        self.blanks()
+        while self.lineEnd() {
+            self.blanks()
+        }
+        true
+    }
+
+    fn escape(&self) String {
+        self.at += 1
+        const code = self.peek()
+        self.at += 1
+        if code == 120 return self.codePoint(2)
+        if code == 117 return self.codePoint(4)
+        if code == 85 return self.codePoint(8)
+        const simple = escaped(code)
+        if simple == "" {
+            self.at -= 1
+            self.fail("unknown escape")
+        }
+        simple
+    }
+
+    fn codePoint(&self, digits u64) String {
+        var value u64 = 0
+        var read u64 = 0
+        while read < digits {
+            const digit = digitOf(self.peek())
+            if digit == 16 {
+                self.fail("expected a hexadecimal digit")
+                return ""
+            }
+            value = value * 16 + digitIn(self.peek(), 16)
+            self.at += 1
+            read += 1
+        }
+        if value > 1114111 || (value >= 55296 && value <= 57343) {
+            self.fail("no such character")
+            return ""
+        }
+        character(value)
+    }
+}
+
+fn character(code u64) String {
+    var builder = text.NewBuilder()
+    const written = builder.WriteCodePoint(code) else {
+        return ""
+    }
+    if !written return ""
+    const out = builder.Finish() else {
+        return ""
+    }
+    out
+}
+
+fn escaped(code i32) String {
+    if code == 34 return "\""
+    if code == 92 return "\\"
+    if code == 110 return "\n"
+    if code == 116 return "\t"
+    if code == 114 return "\r"
+    escapedControl(code)
+}
+
+fn escapedControl(code i32) String {
+    if code == 98 return character(8)
+    if code == 102 return character(12)
+    if code == 101 return character(27)
+    ""
+}
+
+// The first place from a position on where a string of one line does not just go on: its quote,
+// a backslash in a basic string, a control character or the end.
+fn plainEnd(data [u8], from u64, quote u8) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    while at < size {
+        const code = data[usize.From(at)]
+        if code == quote || code == 127 || (code < 32 && code != 9) { break }
+        if code == 92 && quote == 34 { break }
+        at += 1
+    }
+    at
+}

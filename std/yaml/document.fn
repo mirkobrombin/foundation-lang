@@ -1,0 +1,1256 @@
+package std.yaml
+
+import std.array as rows
+import std.bits
+import std.map as tables
+import std.math
+import std.parse
+import std.text
+
+// Names a value of a document.
+struct Node {
+    index usize
+}
+
+// A value of a document. The text says what it is and where its text lies: the lower 31 bits have
+// the place, the 24 above them the length, then four bits for what a scalar holds and three for the
+// kind. The highest bits say that the text is a part of the source, and that the value has a tag. A
+// text of its own, or one that is too long for the length, has its place among the texts instead.
+// The size is the number that a scalar holds, or the hash of a string that is a key. For a list or
+// a map it has where the values start in the links, and their count in the upper half.
+struct row {
+    text u64
+    size u64
+
+    fn kind(self) u64 { (self.text >> 59) & 7 }
+
+    fn code(self) u64 { (self.text >> 55) & 15 }
+
+    // Whether the value is a scalar, which only then can be found as a key.
+    fn plain(self) bool { self.kind() < 5 }
+
+    // Whether the text is a part of the source.
+    fn lent(self) bool { (self.text & part()) != 0 }
+
+    fn place(self) u64 { self.text & 2147483647 }
+
+    fn length(self) u64 { (self.text >> 31) & 16777215 }
+}
+
+fn emptyRow() row { row { text = 0 size = 0 } }
+
+// What a scalar is, for the text of its row.
+fn meaning(kind u64, code u64) u64 { (kind << 59) | (code << 55) }
+
+// The longest text that a row can name in the source.
+fn longest() u64 { 16777215 }
+
+// The link of a map has the key in its lower half and the value in the upper one. That of a list
+// has the value alone.
+fn keyOf(link u64) usize { usize.From(link & 4294967295) }
+
+fn valueOf(link u64) usize { usize.From(link >> 32) }
+
+// What the upper half holds when there is no value.
+fn alone() usize { 4294967295 }
+
+fn single(index usize) u64 { 18446744069414584320 | u64.From(index) }
+
+// Where the values of a list or a map are, as its size.
+fn linked(first usize, count usize) u64 { u64.From(first) | (u64.From(count) << 32) }
+
+fn kindCode(kind Kind) u64 {
+    match kind {
+        Null: 0
+        Bool: 1
+        Integer: 2
+        Float: 3
+        String: 4
+        List: 5
+        Map: 6
+    }
+}
+
+fn kindFrom(code u64) Kind {
+    if code == 0 return .Null
+    if code == 1 return .Bool
+    if code == 2 return .Integer
+    if code == 3 return .Float
+    if code == 4 return .String
+    if code == 5 return .List
+    .Map
+}
+
+// A YAML document. A value with an anchor is there once, however many aliases
+// lead to it, so a small text cannot fill the memory.
+struct Document {
+    values rows.Array<row>
+    // The part of the text that the scalars of the document lie in, and where it started there.
+    // A scalar that reads as the text holds it names its place and has no copy.
+    source String
+    base u64
+    // Where that part ended in the text, until the document gets it.
+    limit u64
+    // The scalars that the text does not hold as they read, and the tags. The first one is empty.
+    texts rows.Array<String>
+    // The values of every list, and the keys and values of every map in turn.
+    links rows.Array<u64>
+    // The numbers of the values with a tag, in order, each with the place of the tag in the texts.
+    tags rows.Array<u64>
+    // For each scalar key of each map, the place of the key in the pairs, under the map and the
+    // hash of the key.
+    index tables.Map<u64, usize>
+    pairs rows.Array<u64>
+    // Whether two keys of a map had the same hash.
+    crowded bool
+    root usize
+
+    fn size(self) usize {
+        self.values.Len()
+    }
+
+    // The hash of the text of a scalar. The bytes of its part are in `data`, which starts at
+    // `base` of the whole text.
+    fn hashIn(self, data [u8], base u64, node usize) u64 {
+        const value = self.values[node]
+        if !value.lent() return hashed(self.texts[usize.From(value.place())])
+        const from = value.place() - base
+        hashedPart(data, from, from + value.length())
+    }
+
+    // The hash of a key that the document has already. A string keeps its own.
+    fn hashOf(self, data [u8], base u64, node usize) u64 {
+        const value = self.values[node]
+        if value.code() == 5 return value.size
+        self.hashIn(data, base, node)
+    }
+
+    // Whether the text of a scalar has these bytes.
+    fn textIsIn(self, data [u8], base u64, node usize, key [u8]) bool {
+        const value = self.values[node]
+        if !value.lent() return sameBytes(self.texts[usize.From(value.place())], key)
+        const from = value.place() - base
+        partIs(data, from, from + value.length(), key)
+    }
+
+    // Whether two scalars have the same text.
+    fn sameIn(self, data [u8], base u64, first usize, second usize) bool {
+        const one = self.values[first]
+        const other = self.values[second]
+        if !one.lent() {
+            return self.textIsIn(data, base, second, self.texts[usize.From(one.place())])
+        }
+        if !other.lent() {
+            return self.textIsIn(data, base, first, self.texts[usize.From(other.place())])
+        }
+        const from = one.place() - base
+        const start = other.place() - base
+        sameParts(data, from, from + one.length(), start, start + other.length())
+    }
+
+    // A copy of the text of a scalar.
+    fn writtenIn(self, source String, base u64, node usize) String {
+        const value = self.values[node]
+        if !value.lent() return text.Copy(self.texts[usize.From(value.place())])
+        const from = value.place() - base
+        const code = value.code()
+        if code > 5 return decoded(source, from, from + value.length(), code)
+        sliceOf(source, from, from + value.length())
+    }
+
+    // Returns the value of the whole document.
+    fn Root(self) Node {
+        Node { index = self.root }
+    }
+
+    // Tells what a value is.
+    fn Kind(self, node Node) Kind {
+        kindFrom(self.values[node.index].kind())
+    }
+
+    fn inner(self, node Node, at usize) u64 {
+        self.links[usize.From(self.values[node.index].size & 4294967295) + at]
+    }
+
+    // Counts the values of a list or a map.
+    fn Len(self, node Node) usize {
+        usize.From(self.values[node.index].size >> 32)
+    }
+
+    // Finds a value of a list by its place, counted from zero.
+    fn Item(self, list Node, place usize) Option<Node> {
+        if self.Kind(list) != .List || place >= self.Len(list) return .None
+        .Some(Node { index = keyOf(self.inner(list, place)) })
+    }
+
+    // Finds the value of a map under a key, as `Written` returns it.
+    fn Field(self, map Node, key String) Option<Node> {
+        const hash = hashed(key)
+        if self.Kind(map) != .Map return .None
+        if self.Len(map) <= small() {
+            // A map with few keys is looked through. A later key with the same text cannot be
+            // there, because reading refuses it.
+            const few = self.Len(map)
+            var place usize = 0
+            while place < few {
+                const link = self.inner(map, place)
+                const name = keyOf(link)
+                const value = self.values[name]
+                if value.plain() && (value.code() != 5 || value.size == hash) &&
+                    self.textIsIn(self.source, self.base, name, key) {
+                    return .Some(Node { index = valueOf(link) })
+                }
+                place += 1
+            }
+            return .None
+        }
+        const found = self.index.Find(placed(map.index, hash))
+        match found {
+            Some(spot): {
+                const pair = self.index[spot]
+                const name = usize.From(self.pairs[pair])
+                if self.textIsIn(self.source, self.base, name, key) {
+                    return .Some(Node { index = usize.From(self.pairs[pair + 1]) })
+                }
+            }
+            None: {
+                if !self.crowded return .None
+            }
+        }
+        if self.Kind(map) != .Map return .None
+        // Two keys had the same hash, so the keys of the map are looked at in turn.
+        const count = self.Len(map)
+        var at usize = 0
+        var last Option<Node> = .None
+        while at < count {
+            const link = self.inner(map, at)
+            const name = keyOf(link)
+            if self.values[name].plain() && self.textIsIn(self.source, self.base, name, key) {
+                last = .Some(Node { index = valueOf(link) })
+            }
+            at += 1
+        }
+        last
+    }
+
+    // Visits the values of a list.
+    fn Each(self, list Node, visit fn(Node) void) void {
+        if self.Kind(list) != .List return
+        const count = self.Len(list)
+        var at usize = 0
+        while at < count {
+            visit(Node { index = keyOf(self.inner(list, at)) })
+            at += 1
+        }
+    }
+
+    // Visits the keys and values of a map in the order they are written. A
+    // key can be any value.
+    fn EachField(self, map Node, visit fn(Node, Node) void) void {
+        if self.Kind(map) != .Map return
+        const count = self.Len(map)
+        var at usize = 0
+        while at < count {
+            const link = self.inner(map, at)
+            visit(Node { index = keyOf(link) }, Node { index = valueOf(link) })
+            at += 1
+        }
+    }
+
+    // Finds a value by its path: keys and places in lists joined by dots,
+    // such as `servers.0.port`. For a key with a dot in it use `Field`.
+    fn Find(self, path String) Option<Node> {
+        var node = self.Root()
+        var rest = path + "."
+        while rest != "" {
+            const dot = text.Find(rest, ".") else {
+                return .None
+            }
+            const found = self.child(node, sliceOf(rest, 0, dot)) else {
+                return .None
+            }
+            node = found
+            rest = sliceOf(rest, dot + 1, text.ByteLen(rest))
+        }
+        .Some(node)
+    }
+
+    fn child(self, node Node, key String) Option<Node> {
+        if self.Kind(node) != .List return self.Field(node, key)
+        const place = parse.Usize(key) else {
+            return .None
+        }
+        self.Item(node, place)
+    }
+
+    // Returns the tag a value is written with, in full, or an empty text.
+    fn Tag(self, node Node) String {
+        if (self.values[node.index].text & marked()) == 0 return ""
+        // The values are in order, so half of them falls away with every look.
+        const wanted = u64.From(node.index)
+        var low usize = 0
+        var high = self.tags.Len() / 2
+        while low + 1 < high {
+            const middle = (low + high) / 2
+            if self.tags[middle * 2] <= wanted { low = middle } else { high = middle }
+        }
+        text.Copy(self.texts[usize.From(self.tags[low * 2 + 1])])
+    }
+
+    // Returns the text of any scalar as it is written, without its quotes.
+    // This keeps a version such as `1.10` whole.
+    fn Written(self, node Node) String {
+        self.writtenIn(self.source, self.base, node.index)
+    }
+
+    // Returns the string a value is, or nothing when it is another kind.
+    fn AsString(self, node Node) Option<String> {
+        if self.Kind(node) != .String return .None
+        .Some(self.Written(node))
+    }
+
+    // Returns the integer a value is.
+    fn AsInteger(self, node Node) Option<i64> {
+        const code = self.values[node.index].code()
+        const size = self.values[node.index].size
+        if code == 2 {
+            const found = i64.From(size) else { return .None }
+            return .Some(found)
+        }
+        if code != 3 return .None
+        if size == 9223372036854775808 return .Some(lowest())
+        const found = i64.From(size) else { return .None }
+        .Some(opposite(found))
+    }
+
+    // Returns the number a value is, whole ones too.
+    fn AsFloat(self, node Node) Option<f64> {
+        const code = self.values[node.index].code()
+        if code == 4 return .Some(math.FromBits(self.values[node.index].size))
+        const whole = self.AsInteger(node) else { return .None }
+        .Some(math.FromI64(whole))
+    }
+
+    // Returns the boolean a value is.
+    fn AsBool(self, node Node) Option<bool> {
+        if (self.values[node.index].code()) != 1 return .None
+        .Some(self.values[node.index].size == 1)
+    }
+
+    // Writes the document as YAML, one value on a line. Comments are not kept.
+    // What aliases lead to is written once, with aliases for the others.
+    fn Text(self) String {
+        var into = NewWriter()
+        const values = self.size()
+        var work = copying {
+            uses = rows.Dense<u64>(values, 0) done = rows.Dense<u64>(values, 0)
+        }
+        const count = self.links.Len()
+        var next usize = 0
+        while next < count {
+            const index = keyOf(self.links[next])
+            work.uses[index] += 1
+            const other = valueOf(self.links[next])
+            if other != alone() { work.uses[other] += 1 }
+            next += 1
+        }
+        work.copy(self, self.root, &into)
+        const out = into.Finish() else {
+            return ""
+        }
+        out
+    }
+
+    // Returns the string at a path, or nothing when there is none.
+    fn String(self, path String) Option<String> {
+        const node = self.Find(path) else {
+            return .None
+        }
+        self.AsString(node)
+    }
+
+    // Returns the integer at a path, or nothing when there is none.
+    fn Integer(self, path String) Option<i64> {
+        const node = self.Find(path) else {
+            return .None
+        }
+        self.AsInteger(node)
+    }
+
+    // Returns the number at a path, or nothing when there is none.
+    fn Float(self, path String) Option<f64> {
+        const node = self.Find(path) else {
+            return .None
+        }
+        self.AsFloat(node)
+    }
+
+    // Returns the boolean at a path, or nothing when there is none.
+    fn Bool(self, path String) Option<bool> {
+        const node = self.Find(path) else {
+            return .None
+        }
+        self.AsBool(node)
+    }
+}
+
+// The lowest whole number, which has no opposite.
+fn lowest() i64 {
+    const zero i64 = 0
+    zero - 9223372036854775807 - 1
+}
+
+fn opposite(value i64) i64 {
+    const zero i64 = 0
+    zero - value
+}
+
+fn same(value usize) usize {
+    value
+}
+
+// The hash of the bytes of a key, in 32 bits.
+fn hashed(data [u8]) u64 {
+    hashedPart(data, 0, u64.From(len(data)))
+}
+
+// A map with more keys than this finds them through the index.
+fn small() usize { 16 }
+
+// The bit of the text of a row that says it is a part of the source.
+fn part() u64 { 4611686018427387904 }
+
+// The bit that says that the value has a tag.
+fn marked() u64 { 9223372036854775808 }
+
+fn hashedPart(data [u8], from u64, to u64) u64 { bits.HashPart(data, from, to) >> 32 }
+
+fn sameBytes(left [u8], right [u8]) bool {
+    if len(left) != len(right) return false
+    var index usize = 0
+    while index < len(left) {
+        if left[index] != right[index] return false
+        index += 1
+    }
+    true
+}
+
+// Whether a part of the text holds these bytes.
+fn partIs(data [u8], from u64, to u64, other [u8]) bool {
+    const size = to - from
+    if size != u64.From(len(other)) return false
+    var index u64 = 0
+    while index < size {
+        if data[usize.From(from + index)] != other[usize.From(index)] return false
+        index += 1
+    }
+    true
+}
+
+// Whether two parts of the text hold the same bytes.
+fn sameParts(data [u8], first u64, firstEnd u64, second u64, secondEnd u64) bool {
+    const size = firstEnd - first
+    if size != secondEnd - second return false
+    const limit = u64.From(len(data))
+    var index u64 = 0
+    while index < size {
+        const left = size - index
+        if first + index + 8 <= limit && second + index + 8 <= limit {
+            // Eight bytes at a time, and of the last word only those that belong to the parts.
+            var other = bits.ReadU64(data, usize.From(first + index)) ^
+                bits.ReadU64(data, usize.From(second + index))
+            if left < 8 {
+                const one u64 = 1
+                other = other & ((one << (left * 8)) - 1)
+            }
+            if other != 0 return false
+            index += 8
+        } else {
+            if data[usize.From(first + index)] != data[usize.From(second + index)] return false
+            index += 1
+        }
+    }
+    true
+}
+
+fn placed(parent usize, hash u64) u64 {
+    (u64.From(parent) << 32) | hash
+}
+
+// What a plain scalar is, told from its bytes alone.
+struct quick {
+    // Tells whether the bytes decided it. When not, the long way reads the scalar.
+    known bool
+    kind u64
+    code u64
+    size u64
+}
+
+// Tells a plain scalar that is clearly a string, a truth or a whole number. A string starts with
+// a letter that no other kind starts with, a slash or an underscore. A whole number is at most
+// eighteen digits with a minus or none and no zero before other digits.
+fn quickHeld(data [u8], from u64, to u64) quick {
+    const none = quick { known = false kind = 0 code = 0 size = 0 }
+    if to <= from return none
+    const first = data[usize.From(from)]
+    const size = to - from
+    const letter = (first >= 97 && first <= 122) || (first >= 65 && first <= 90)
+    if letter || first == 47 || first == 95 {
+        if !wordMayMean(data, from, size) return quick { known = true kind = 4 code = 5 size = 0 }
+        const word = bits.ReadU32(data, usize.From(from))
+        if word == wordTrue() return quick { known = true kind = 1 code = 1 size = 1 }
+        if size == 5 && word == wordFals() && data[usize.From(from + 4)] == 101 {
+            return quick { known = true kind = 1 code = 1 size = 0 }
+        }
+        return none
+    }
+    if first == 126 && size == 1 return quick { known = true kind = 0 code = 0 size = 0 }
+    var at = from
+    var negative = false
+    if first == 45 {
+        negative = true
+        at += 1
+    }
+    const digits = to - at
+    if digits == 0 || digits > 18 return none
+    const zero = digits > 1 && data[usize.From(at)] == 48
+    var total u64 = 0
+    var point u64 = 0
+    while at < to {
+        const code = data[usize.From(at)]
+        if code == 46 && point == 0 && at > from && data[usize.From(at - 1)] != 45 {
+            point = at + 1
+        } else {
+            if code < 48 || code > 57 return none
+            total = total * 10 + u64.From(code) - 48
+        }
+        at += 1
+    }
+    if point != 0 {
+        // Up to fifteen digits and a power of ten are exact, so their quotient is the nearest
+        // number there is.
+        if digits > 16 return none
+        const whole = i64.From(total) else { return none }
+        var scale i64 = 1
+        while point < to {
+            scale *= 10
+            point += 1
+        }
+        var value = math.FromI64(whole) / math.FromI64(scale)
+        if negative { value = -value }
+        return quick { known = true kind = 3 code = 4 size = math.Bits(value) }
+    }
+    if zero return none
+    if negative {
+        if total == 0 return none
+        return quick { known = true kind = 2 code = 3 size = total }
+    }
+    quick { known = true kind = 2 code = 2 size = total }
+}
+
+// A list or a map that is being read: its value, where its values start among the waiting ones,
+// and one bit for the hash of each of its keys, so that a key whose bit is not set is known to be
+// new.
+struct frame {
+    index usize
+    start usize
+    bits u64
+    // Whether it is a map, and whether the last link of that still waits for its value.
+    map bool
+    half bool
+}
+
+// How far a run of entries went.
+struct run {
+    any bool
+    // Whether the last entry went wrong.
+    wrong bool
+    // Where the line of the last entry starts, and the place after its value.
+    line u64
+    after u64
+    // Where the line of the first entry starts that is not read, and its key. Zero when the last
+    // entry was the last one of the map, or when no entry was read.
+    next u64
+    key u64
+}
+
+// Makes the values of a document from what the reader found.
+struct composer {
+    document Document
+    // How many values of the document are in use. The others wait for the values to come.
+    used usize
+    // The first and the last place of the text that a scalar of the document names.
+    low u64
+    high u64
+    // The list or map that is being read, and those around it. Their anchors wait in the marks.
+    top frame
+    open rows.Array<frame>
+    depth usize
+    marks rows.Array<String>
+    waiting rows.Array<u64>
+    anchors tables.Map<String, usize>
+    wrong String
+
+    // Keeps a text and names it, with zero for an empty one.
+    fn keep(&self, $value String) u64 {
+        if value == "" return 0
+        self.document.texts.Push($value)
+        u64.From(self.document.texts.Len() - 1)
+    }
+
+    // Names a part of the text as the text of a scalar.
+    fn span(&self, source String, from u64, to u64) u64 {
+        if to <= from return 0
+        if from < self.low {
+            self.low = from
+        }
+        if to > self.high {
+            self.high = to
+        }
+        const size = to - from
+        if size > longest() return self.keep(sliceOf(source, from, to))
+        part() | from | (size << 31)
+    }
+
+    // Makes room for more values.
+    fn room(&self) void {
+        var more = self.document.values.Len()
+        if more < 100 {
+            more = 100
+        }
+        rows.Extend<row>(&self.document.values, more, emptyRow())
+    }
+
+    // Adds a value and returns its number.
+    fn addRow(&self, kind u64, code u64, size u64, written u64) usize {
+        const index = self.used
+        if index >= self.document.values.Len() { self.room() }
+        self.used = index + 1
+        self.document.values[index] = row { text = written | meaning(kind, code) size = size }
+        index
+    }
+
+    fn add(&self, kind Kind, held held, written u64, tag String) usize {
+        var code u64 = 0
+        var size u64 = 0
+        match held {
+            Nothing: {}
+            Truth(found): {
+                code = 1
+                if found { size = 1 }
+            }
+            Whole(found): {
+                code = 2
+                if found < 0 {
+                    code = 3
+                    if found == lowest() {
+                        size = 9223372036854775808
+                    } else {
+                        const far = u64.From(opposite(found)) else 0
+                        size = far
+                    }
+                } else {
+                    const far = u64.From(found) else 0
+                    size = far
+                }
+            }
+            Real(found): {
+                code = 4
+                size = math.Bits(found)
+            }
+            Written: {
+                code = 5
+            }
+        }
+        const index = self.addRow(kindCode(kind), code, size, written)
+        if tag != "" {
+            self.document.tags.Push(u64.From(index))
+            const named = self.keep(text.Copy(tag))
+            self.document.tags.Push(named)
+            self.document.values[index].text = self.document.values[index].text | marked()
+        }
+        index
+    }
+
+    // Puts a value into the list or map that is open.
+    fn put(&self, source String, index usize) void {
+        if self.depth == 0 {
+            self.document.root = index
+            return
+        }
+        if !self.top.half {
+            self.waiting.Push(single(index))
+            self.top.half = self.top.map
+            return
+        }
+        self.top.half = false
+        const last = self.waiting.Len() - 1
+        const key = keyOf(self.waiting[last])
+        self.waiting[last] = u64.From(key) | (u64.From(index) << 32)
+        self.name(source, self.top.index, key, index)
+    }
+
+    fn twice(&self, source String, key usize) void {
+        self.fail("key \"" + self.document.writtenIn(source, 0, key) + "\" is there twice")
+    }
+
+    // Gives a scalar key its hash and tells whether the map that is open has it already. A map
+    // with few keys is looked through, and a larger one has its keys in the index.
+    fn name(&self, source String, map usize, key usize, value usize) void {
+        if !self.document.values[key].plain() return
+        const hash = self.document.hashIn(source, 0, key)
+        if self.document.values[key].code() == 5 { self.document.values[key].size = hash }
+        const start = self.top.start
+        const one u64 = 1
+        const bit = one << (hash & 63)
+        const seen = (self.top.bits & bit) != 0
+        self.top.bits = self.top.bits | bit
+        // The key and its value wait already, so the keys before them are the earlier ones.
+        const earlier = self.waiting.Len() - start - 1
+        if earlier < small() {
+            if seen && self.repeated(source, key, hash) {
+                self.twice(source, key)
+            }
+            return
+        }
+        if earlier == small() {
+            // The map became large: its earlier keys join the index.
+            var at = start
+            while at + 1 < self.waiting.Len() {
+                const link = self.waiting[at]
+                const other = keyOf(link)
+                if self.document.values[other].plain() {
+                    self.note(source, map, other, valueOf(link))
+                }
+                at += 1
+            }
+        }
+        const mark = placed(map, hash)
+        const found = self.document.index.Find(mark)
+        match found {
+            Some(spot): {
+                const pair = self.document.index[spot]
+                const other = usize.From(self.document.pairs[pair])
+                if self.document.sameIn(source, 0, other, key) {
+                    self.twice(source, key)
+                    return
+                }
+                self.document.crowded = true
+                if self.repeated(source, key, hash) {
+                    self.twice(source, key)
+                }
+            }
+            None: {
+                self.note(source, map, key, value)
+            }
+        }
+    }
+
+    // Writes a key of a large map into the index.
+    fn note(&self, source String, map usize, key usize, value usize) void {
+        const mark = placed(map, self.document.hashOf(source, 0, key))
+        if self.document.index.Has(mark) {
+            self.document.crowded = true
+            return
+        }
+        const pair = self.document.pairs.Len()
+        self.document.pairs.Push(u64.From(key))
+        self.document.pairs.Push(u64.From(value))
+        discard self.document.index.Set(mark, pair)
+    }
+
+    // Whether an earlier scalar key of the map that is open has the text of a key. The last
+    // waiting link is that of the key itself.
+    fn repeated(self, source String, key usize, hash u64) bool {
+        var at = self.top.start
+        while at + 1 < self.waiting.Len() {
+            const other = keyOf(self.waiting[at])
+            const value = self.document.values[other]
+            if value.plain() && (value.code() != 5 || value.size == hash) &&
+                self.document.sameIn(source, 0, other, key) {
+                return true
+            }
+            at += 1
+        }
+        false
+    }
+
+    fn fail(&self, reason String) void {
+        if self.wrong == "" {
+            self.wrong = text.Copy(reason)
+        }
+    }
+
+    fn anchor(&self, name String, index usize) void {
+        if name != "" {
+            const held = text.Copy(name)
+            discard self.anchors.Set($held, index)
+        }
+    }
+
+    // Makes the value of a plain scalar that its bytes decide. Tells whether they do.
+    fn plain(&self, source String, from u64, to u64) bool {
+        const found = quickHeld(source, from, to)
+        if !found.known return false
+        const index = self.addRow(
+            found.kind, found.code, found.size, self.span(source, from, to))
+        self.put(source, index)
+        true
+    }
+
+    // Keeps the text of a value that is too long for a row to name.
+    fn apart(&self, source String, from u64, to u64, code u64) u64 {
+        if code > 5 return self.keep(decoded(source, from, to, code))
+        self.keep(sliceOf(source, from, to))
+    }
+
+    // Makes a key that is a word and its value, both parts of the source, in the map that is open.
+    // Returns false when that went wrong.
+    fn pair(
+        &self,
+        source String,
+        key u64,
+        colon u64,
+        kind u64,
+        code u64,
+        size u64,
+        from u64,
+        to u64
+    ) bool {
+        const name = self.span(source, key, colon)
+        var written u64 = 0
+        var holds = code
+        if to > from {
+            if to - from > longest() {
+                written = self.apart(source, from, to, code)
+                if code > 5 { holds = 5 }
+            } else {
+                written = self.span(source, from, to)
+            }
+        }
+        const hash = hashedPart(source, key, colon)
+        if self.join(name | meaning(4, 5), hash, written | meaning(kind, holds), size) return true
+        self.again(source)
+    }
+
+    // Puts the rows of a key that is a string and of its value into the map that is open. Returns
+    // false when the key has to be compared with the others.
+    fn join(&self, name u64, hash u64, written u64, size u64) bool {
+        const index = self.used
+        if index + 1 >= self.document.values.Len() { self.room() }
+        self.used = index + 2
+        self.document.values[index] = row { text = name size = hash }
+        self.document.values[index + 1] = row { text = written size = size }
+        const earlier = self.waiting.Len() - self.top.start
+        self.waiting.Push(u64.From(index) | (u64.From(index + 1) << 32))
+        const one u64 = 1
+        const seen = self.top.bits
+        const all = seen | (one << (hash & 63))
+        self.top.bits = all
+        all != seen && earlier < small()
+    }
+
+    // Compares the last key with those before it.
+    fn again(&self, source String) bool {
+        self.name(source, self.top.index, self.used - 2, self.used - 1)
+        self.wrong == ""
+    }
+
+    // Makes the entries of the map that is open from a place on, for as long as each is a word with
+    // a scalar on its line that its bytes decide, and the next line is as far in. The first other
+    // entry is left unread.
+    fn pairs(&self, source String, data [u8], from u64, start u64, limit u64) run {
+        const size = u64.From(len(data))
+        var key = from
+        var line = start
+        var before = start
+        var after u64 = 0
+        var wrong = false
+        var over = false
+        while key < size {
+            if !letterByte(data[usize.From(key)]) { break }
+            const colon = nameEnd(data, key + 1)
+            if colon + 2 >= size || data[usize.From(colon)] != 58 ||
+                data[usize.From(colon + 1)] != 32 { break }
+            if colon - key < 6 && wordMayMean(data, key, colon - key) { break }
+            var first = colon + 2
+            while first < size && data[usize.From(first)] == 32 {
+                first += 1
+            }
+            if first >= size { break }
+            const sign = data[usize.From(first)]
+            const wordy = letterByte(sign)
+            const quoted = sign == 34 || sign == 39
+            var end u64 = 0
+            var next u64 = 0
+            if quoted {
+                first += 1
+                end = quotedStop(data, first, sign)
+                if end >= size || data[usize.From(end)] != sign { break }
+                next = end + 1
+                // Two single quotes stand for one, which the long way reads.
+                if sign == 39 && next < size && data[usize.From(next)] == 39 { break }
+            } else {
+                if !wordy {
+                    var plain = wordByte(sign) || sign == 47 || sign == 46 || sign == 126
+                    if sign == 45 && first + 1 < size {
+                        const digit = data[usize.From(first + 1)]
+                        plain = digit >= 48 && digit <= 57
+                    }
+                    if !plain { break }
+                }
+                end = plainTextEnd(data, first, line)
+                next = end
+            }
+            const stop = next
+            while next < size && data[usize.From(next)] == 32 {
+                next += 1
+            }
+            if next >= size || data[usize.From(next)] != 10 { break }
+            next += 1
+            const at = spacesEnd(data, next)
+            const spaces = at - next
+            const width = end - first
+            if width > longest() { break }
+            var what = meaning(4, 5)
+            var number u64 = 0
+            if !quoted {
+                // What follows a plain scalar on lines that are further in belongs to it.
+                if at < size {
+                    if spaces > limit { break }
+                    const follows = data[usize.From(at)]
+                    if follows <= 35 &&
+                        (follows == 10 || follows == 13 || follows == 9 || follows == 35) { break }
+                } else {
+                    if next < size { break }
+                }
+                if !wordy || width < 6 && wordMayMean(data, first, width) {
+                    const found = quickHeld(data, first, end)
+                    if !found.known { break }
+                    what = meaning(found.kind, found.code)
+                    number = found.size
+                }
+            }
+            if colon - key > longest() { break }
+            const name = part() | meaning(4, 5) | key | ((colon - key) << 31)
+            const hash = hashedPart(data, key, colon)
+            var written = what
+            if width != 0 { written = what | part() | first | (width << 31) }
+            const good = self.join(name, hash, written, number)
+            before = line
+            after = stop
+            if !good && !self.again(source) {
+                wrong = true
+                over = true
+                break
+            }
+            if at >= size || spaces != limit {
+                over = true
+                break
+            }
+            line = next
+            key = at
+        }
+        if after != 0 {
+            // The text grows from one entry to the next.
+            if from < self.low { self.low = from }
+            if after > self.high { self.high = after }
+        }
+        if over { line = 0 }
+        run { any = after != 0 wrong = wrong line = before after = after next = line key = key }
+    }
+
+    // Makes a key and its list of plain words in brackets, when the list is on one line and ends
+    // it. Returns the place after the list, or zero when the long way has to read the entry:
+    // nothing is made then.
+    fn words(&self, source String, key u64, colon u64) u64 {
+        const kept = self.used
+        const first = self.document.links.Len()
+        const end = self.members(source, source, colon + 1)
+        if end == 0 {
+            self.used = kept
+            self.document.links.Truncate(first)
+            return 0
+        }
+        // An error is kept, and the caller looks for it.
+        const size = linked(first, self.document.links.Len() - first)
+        discard self.pair(source, key, colon, 5, 0, size, 0, 0)
+        end
+    }
+
+    fn members(&self, source String, data [u8], from u64) u64 {
+        const size = u64.From(len(data))
+        var at = spaceEnd(data, from)
+        if at >= size || data[usize.From(at)] != 91 return 0
+        at = spaceEnd(data, at + 1)
+        if at < size && data[usize.From(at)] == 93 {
+            if byteIs(data, spaceEnd(data, at + 1), 10) return at + 1
+            return 0
+        }
+        while at < size {
+            const start = at
+            const end = wordEnd(data, start)
+            if end == start return 0
+            const found = quickHeld(data, start, end)
+            if !found.known return 0
+            const index = self.addRow(
+                found.kind, found.code, found.size, self.span(source, start, end))
+            self.document.links.Push(single(index))
+            at = spaceEnd(data, end)
+            if at >= size return 0
+            if data[usize.From(at)] == 93 {
+                if byteIs(data, spaceEnd(data, at + 1), 10) return at + 1
+                return 0
+            }
+            if data[usize.From(at)] != 44 return 0
+            at = spaceEnd(data, at + 1)
+        }
+        0
+    }
+
+    // Makes the string of a quoted scalar that the source holds as it reads.
+    fn quoted(&self, source String, from u64, to u64) void {
+        const index = self.addRow(4, 5, 0, self.span(source, from, to))
+        self.put(source, index)
+    }
+
+    // Goes into a list or a map whose values come next.
+    fn enter(&self, index usize, map bool) void {
+        if self.depth != 0 { self.open.Push(self.top) }
+        self.depth += 1
+        self.top = frame {
+            index = index start = self.waiting.Len() bits = 0 map = map half = false
+        }
+    }
+
+    // Opens a list or a map without anchor or tag, told by the code of its kind.
+    fn opens(&self, source String, kind u64) void {
+        const index = self.addRow(kind, 0, 0, 0)
+        self.put(source, index)
+        self.enter(index, kind == 6)
+        self.marks.Push("")
+    }
+
+    fn scalar(&self, source String, extras rows.Array<String>, event event) void {
+        if event.kept == 0 && event.tag == 0 && event.style == 58 {
+            // A plain scalar that its bytes decide needs no text of its own.
+            const found = quickHeld(source, event.from, event.to)
+            if found.known {
+                const index = self.addRow(found.kind, found.code, found.size,
+                    self.span(source, event.from, event.to))
+                if event.anchor != 0 {
+                    self.anchor(extraOf(extras, event.anchor), index)
+                }
+                self.put(source, index)
+                return
+            }
+        }
+        if event.kept == 0 && event.tag == 0 && event.style != 58 {
+            // A quoted scalar that the source holds as it reads is a string, and needs no text
+            // of its own.
+            const index = self.addRow(4, 5, 0, self.span(source, event.from, event.to))
+            if event.anchor != 0 {
+                self.anchor(extraOf(extras, event.anchor), index)
+            }
+            self.put(source, index)
+            return
+        }
+        const tag = extraOf(extras, event.tag)
+        const value = eventValue(source, extras, event)
+        var found held = .Written
+        if tag == "" && event.style == 58 {
+            found = resolved(value)
+        }
+        if tag != "" {
+            const meant = tagged(tag, value) else reason {
+                self.fail(reason)
+                return
+            }
+            found = meant
+        }
+        const kind = kindOf(found)
+        var written u64 = 0
+        if event.kept == 0 {
+            written = self.span(source, event.from, event.to)
+        } else {
+            written = self.keep($value)
+        }
+        const index = self.add(kind, found, written, tag)
+        if event.anchor != 0 {
+            self.anchor(extraOf(extras, event.anchor), index)
+        }
+        self.put(source, index)
+    }
+
+    fn start(&self, source String, extras rows.Array<String>, kind Kind, event event) void {
+        const index = self.add(kind, .Nothing, 0, extraOf(extras, event.tag))
+        self.put(source, index)
+        self.enter(index, kindCode(kind) == 6)
+        self.marks.Push(extraOf(extras, event.anchor))
+    }
+
+    // An anchor counts only once its value is whole, so that no value can
+    // hold itself.
+    fn end(&self) void {
+        if self.depth == 0 return
+        const index = self.top.index
+        const start = self.top.start
+        self.depth -= 1
+        if self.depth != 0 {
+            const outer = self.open.Pop() else { return }
+            self.top = outer
+        }
+        self.document.values[index].size =
+            linked(self.document.links.Len(), self.waiting.Len() - start)
+        rows.Append<u64>(&self.document.links, self.waiting[start..self.waiting.Len()])
+        self.waiting.Truncate(start)
+        const name = self.marks.Pop() else {
+            return
+        }
+        self.anchor(name, index)
+    }
+
+    fn take(&self, source String, extras rows.Array<String>, event event) void {
+        match event.mark {
+            Scalar: self.scalar(source, extras, event)
+            Alias: {
+                const name = eventValue(source, extras, event)
+                const found = self.anchors.Get(name, same) else {
+                    self.fail("no value has the anchor " + name)
+                    return
+                }
+                self.put(source, found)
+            }
+            MapStart: self.start(source, extras, .Map, event)
+            ListStart: self.start(source, extras, .List, event)
+            MapEnd: self.end()
+            ListEnd: self.end()
+            _: {}
+        }
+    }
+}
+
+// A composer for a document of at most so many values. Their words are there from the start,
+// and the system gives them memory as they are written.
+fn newComposer(values usize) composer {
+    var texts = rows.New<String>()
+    texts.Push("")
+    composer {
+        document = Document {
+            values = rows.Dense<row>(values + 1, emptyRow())
+            source = ""
+            base = 0
+            limit = 0
+            texts = texts
+            links = rows.New<u64>()
+            tags = rows.New<u64>()
+            index = tables.New<u64, usize>(tables.Words())
+            pairs = rows.New<u64>()
+            crowded = false
+            root = 0
+        }
+        used = 0
+        low = 2147483647
+        high = 0
+        top = frame { index = 0 start = 0 bits = 0 map = false half = false }
+        open = rows.New<frame>()
+        depth = 0
+        marks = rows.New<String>()
+        waiting = rows.New<u64>()
+        anchors = tables.NewText<usize>()
+        wrong = ""
+    }
+}
+
+// Reads every document of a text. The error tells the line and column.
+fn ParseAll(source String) Result<rows.Array<Document>, String> {
+    TakeAll(text.Copy(source))
+}
+
+// Reads every document of a text that the caller needs no longer, so it is not in memory twice.
+fn TakeAll($source String) Result<rows.Array<Document>, String> {
+    // A place of the text has to fit in 31 bits.
+    const size = text.ByteLen(source)
+    if size >= 2147483647 return .Err("the text is larger than 2 GiB")
+    var from = readerOf($source)
+    from.composing = true
+    // Most texts have fewer values than one for eight bytes. More are added when they come.
+    from.work = newComposer(usize.From(size / 8))
+    from.stream()
+    if !from.ok() return .Err(text.Copy(from.wrong))
+    if from.misfit != "" return .Err(text.Copy(from.misfit))
+    var all = replace from.documents with rows.New<Document>()
+    const whole = replace from.source with ""
+    .Ok(lendSource($all, $whole))
+}
+
+// Gives each document the part of the text that its scalars name. A document that names most of it
+// gets the text itself when no other one needs it.
+fn lendSource($documents rows.Array<Document>, $source String) rows.Array<Document> {
+    var left = documents
+    if left.Len() == 1 {
+        const only = left.Pop() else { return rows.New<Document>() }
+        var out = rows.New<Document>()
+        out.Push(withSource($only, $source))
+        return out
+    }
+    var back = rows.New<Document>()
+    while true {
+        const last = left.Pop() else { break }
+        back.Push(withPart($last, source))
+    }
+    var out = rows.New<Document>()
+    while true {
+        const first = back.Pop() else { break }
+        out.Push($first)
+    }
+    out
+}
+
+fn withSource($document Document, $source String) Document {
+    if (document.limit - document.base) * 2 < text.ByteLen(source) {
+        return withPart($document, source)
+    }
+    var out = document
+    out.source = source
+    out.base = 0
+    out
+}
+
+fn withPart($document Document, source String) Document {
+    var out = document
+    if out.limit > out.base { out.source = sliceOf(source, out.base, out.limit) }
+    out
+}
+
+// The document that a composer made. It still needs the part of the text that its scalars name.
+fn documentOf($from composer) Document {
+    const composer { document used low high top open depth marks waiting anchors wrong } = from
+    var out = document
+    out.values.Truncate(used)
+    if high > low {
+        out.base = low
+        out.limit = high
+    }
+    out
+}
+
+// Reads a text with one document. An empty text gives a null.
+fn Parse(source String) Result<Document, String> {
+    Take(text.Copy(source))
+}
+
+// Reads a text with one document that the caller needs no longer, so it is not in memory twice.
+fn Take($source String) Result<Document, String> {
+    const read = TakeAll($source) else reason {
+        return .Err(reason)
+    }
+    var all = read
+    if all.Len() > 1 return .Err("text has more than one document")
+    const document = all.Pop() else {
+        var empty = newComposer(1)
+        discard empty.add(.Null, .Nothing, 0, "")
+        return .Ok(documentOf($empty))
+    }
+    .Ok(document)
+}

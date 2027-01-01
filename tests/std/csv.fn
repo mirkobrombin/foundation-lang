@@ -1,0 +1,156 @@
+import std.array
+import std.csv
+import std.format
+import std.fs
+import std.text
+
+fn slice(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else {
+        return ""
+    }
+    part
+}
+
+fn next(value String, code u64, from u64) u64 {
+    var at = from
+    while at < text.ByteLen(value) {
+        const byte = text.ByteAt(value, at) else { break }
+        if byte == code break
+        at += 1
+    }
+    at
+}
+
+fn row(record array.Array<String>) String {
+    var out = ""
+    for value in record {
+        out += "[" + value + "]"
+    }
+    out
+}
+
+fn replaced(value String, old String, fresh String) String {
+    var out = ""
+    var rest = text.Copy(value)
+    while true {
+        const at = text.Find(rest, old) else {
+            return out + rest
+        }
+        out += slice(rest, 0, at) + fresh
+        rest = slice(rest, at + text.ByteLen(old), text.ByteLen(rest))
+    }
+    out
+}
+
+// Reads a document in parts of a size and says what came out.
+fn answer(document String, step u64) String {
+    var reader = csv.NewReaderWith(csv.Options { Comment = 35 })
+    const size = text.ByteLen(document)
+    var start u64 = 0
+    var end = step
+    while end < size {
+        match text.Slice(document, start, end) {
+            Ok(part): {
+                reader.Feed(part)
+                start = end
+            }
+            Err(error): {}
+        }
+        end += step
+    }
+    reader.Feed(slice(document, start, size))
+    reader.End()
+    var out = ""
+    while true {
+        const found = reader.Next() else problem {
+            const kind = match problem.Kind {
+                BareQuote: "bare "
+                OpenQuote: "open "
+                FieldCount: "count "
+            }
+            return out + kind + format.U64(problem.Line)
+        }
+        match found {
+            Some(record): {
+                out += replaced(row(record), "\n", "~") + ";"
+            }
+            None: {
+                return out + "end"
+            }
+        }
+    }
+    out
+}
+
+test "documents read as Go's encoding/csv reads them, whole or in parts" {
+    const content = fs.ReadTextSync("csv/go.txt", 1048576) else {
+        panic("cannot read the vectors")
+    }
+    const size = text.ByteLen(content)
+    var start u64 = 0
+    var checked = 0
+    while start < size {
+        const end = next(content, 10, start)
+        const line = slice(content, start, end)
+        const tab = next(line, 9, 0)
+        const shown = slice(line, 0, tab)
+        const want = slice(line, tab + 1, text.ByteLen(line))
+        const document = replaced(replaced(shown, "\\n", "\n"), "\\r", "\r")
+        const whole = answer(document, 4096)
+        if whole != want {
+            panic(shown + ": " + whole + ", not " + want)
+        }
+        if answer(document, 1) != want {
+            panic("in parts: " + shown)
+        }
+        checked += 1
+        start = end + 1
+    }
+    expect(checked == 400)
+}
+
+test "what is written reads back" {
+    const values = ["", "a", "a,b", "say \"hi\"", "two\nlines", " x", "é;"]
+    var record = array.New<String>()
+    for value in values {
+        record.Push(text.Copy(value))
+    }
+    const separators [2]u64 = [44, 59]
+    for separator in separators {
+        const options = csv.Options { Separator = separator }
+        const line = csv.Line(record, options)
+        const records = csv.Parse(line, options) else problem {
+            panic(problem.Text())
+        }
+        expect(records.Len() == 1)
+        expect(row(records[0]) == row(record))
+    }
+    var single = array.New<String>()
+    single.Push("")
+    expect(csv.Line(single, csv.Options {}) == "\"\"\n")
+}
+
+test "fields are found by name" {
+    const records = csv.Parse("name,age\nada,36\n", csv.Options {}) else problem {
+        panic(problem.Text())
+    }
+    const header = csv.NewHeader(records[0])
+    match header.Field(records[1], "age") {
+        Some(age): expect(age == "36")
+        None: fail(0)
+    }
+    match header.Field(records[1], "city") {
+        Some(city): fail(1)
+        None: pass()
+    }
+}
+
+test "a problem names its place" {
+    match csv.Parse("a,b\nc,d\"e\n", csv.Options {}) {
+        Ok(records): fail(0)
+        Err(problem): expect(
+            problem.Text() ==
+            "line 2, column 4: quote inside a field that is not quoted"
+        )
+    }
+}

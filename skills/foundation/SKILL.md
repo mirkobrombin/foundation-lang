@@ -141,8 +141,8 @@ fn main() i32 {
 
 ## Before writing a parser, a client or a format
 
-Look in `foundationc guide std` first, then in the registry: `reference_search` of the MCP server, or
-`foundation registry search toml`. The result gives the line for `foundation.package`.
+Look in `foundationc guide std` first: JSON, TOML, YAML, CSV and command lines are there. Then look in the registry: `reference_search` of the MCP server, or
+`foundation registry search regex`. The result gives the line for `foundation.package`.
 
 ## Never
 

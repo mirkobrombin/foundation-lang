@@ -1,0 +1,74 @@
+package std.csv
+
+import std.array
+import std.text
+
+fn needsQuotes(value String, separator u64) bool {
+    const size = text.ByteLen(value)
+    if isBlank(byteAt(value, 0)) return true
+    var index u64 = 0
+    while index < size {
+        const code = byteAt(value, index)
+        if code == separator || code == 34 return true
+        if code == 10 || code == 13 return true
+        index += 1
+    }
+    false
+}
+
+fn quote(value String) String {
+    const size = text.ByteLen(value)
+    var out = text.NewBuilder()
+    out.Add("\"")
+    var start u64 = 0
+    while start < size {
+        const end = next(value, 34, start)
+        out.Add(slice(value, start, end))
+        if end < size {
+            out.Add("\"\"")
+        }
+        start = end + 1
+    }
+    out.Add("\"")
+    out.Take()
+}
+
+// Writes one record, line end included. Fields are quoted only where they
+// have to be. A record of a single empty field is written as two quotes,
+// because an empty line holds no record.
+fn Line(record array.Array<String>, options Options) String {
+    var separator = ","
+    const chosen = options.Separator
+    if chosen != 44 {
+        separator = textOf(chosen)
+    }
+    if record.Len() == 1 && record[0] == "" return "\"\"\n"
+    var out = text.NewBuilder()
+    for index in 0..record.Len() {
+ 
+            if index > 0 {
+                out.Add(separator)
+            }
+            if needsQuotes(record[index], chosen) {
+                out.Add(quote(record[index]))
+            } else {
+                out.Add(record[index])
+            }
+        }
+    out.Add("\n")
+    out.Take()
+}
+
+fn textOf(code u64) String {
+    var builder = text.NewBuilder()
+    match builder.WriteCodePoint(code) {
+        Ok(written): {}
+        Err(error): {
+            return ""
+        }
+    }
+    const made = builder.Finish() else {
+        return ""
+    }
+    made
+}

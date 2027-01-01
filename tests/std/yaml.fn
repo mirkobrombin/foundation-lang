@@ -1,0 +1,410 @@
+import std.array
+import std.bytes
+import std.format
+import std.fs
+import std.math
+import std.parse
+import std.text
+import std.yaml
+
+fn sliceOf(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else { return "" }
+    part
+}
+
+fn read(source String) yaml.Document {
+    const document = yaml.Parse(source) else reason {
+        panic(reason + "\n" + source)
+    }
+    document
+}
+
+fn errorOf(source String) String {
+    match yaml.Parse(source) {
+        Ok(document): "none"
+        Err(reason): text.Copy(reason)
+    }
+}
+
+test "values are found by their path" {
+    const source = "name: demo\nversion: 1.10\nservers:\n" +
+        "- host: a.example\n  port: 8080\n- host: b.example\n  up: true\n" +
+        "limits: {cpu: 1.5, \"a.b\": 0x1F, none: ~}\n"
+    const document = read(source)
+    const name = document.String("name") else {
+        panic("missing")
+    }
+    expect(name == "demo")
+    const port = document.Integer("servers.0.port") else {
+        panic("missing")
+    }
+    expect(port == 8080)
+    const up = document.Bool("servers.1.up") else {
+        panic("missing")
+    }
+    expect(up)
+    const cpu = document.Float("limits.cpu") else {
+        panic("missing")
+    }
+    expect(cpu == 1.5)
+    expect(document.String("servers.2.host").IsNone())
+    expect(document.String("servers.0.port").IsNone())
+    const version = document.Find("version") else {
+        panic("version")
+    }
+    expect(document.Kind(version) == .Float)
+    expect(document.Written(version) == "1.10")
+    const limits = document.Find("limits") else {
+        panic("limits")
+    }
+    expect(document.Len(limits) == 3)
+    const dotted = document.Field(limits, "a.b") else {
+        panic("a.b")
+    }
+    const value = document.AsInteger(dotted) else {
+        panic("missing")
+    }
+    expect(value == 31)
+}
+
+fn kindText(source String) String {
+    const document = read(source)
+    match document.Kind(document.Root()) {
+        Null: "null"
+        Bool: "bool"
+        Integer: "integer"
+        Float: "float"
+        String: "string"
+        List: "list"
+        Map: "map"
+    }
+}
+
+test "scalars mean what the core schema says" {
+    const cases = [
+        ["", "null"], ["~", "null"], ["NULL", "null"], ["nULL", "string"],
+        ["true", "bool"], ["yes", "string"], ["-0", "integer"],
+        ["+12", "integer"], ["0o17", "integer"], ["0o18", "string"],
+        ["0x", "string"], ["1e3", "float"], [".5", "float"], ["5.", "float"],
+        [".", "string"], ["1e", "string"], ["-.INF", "float"],
+        [".nan", "float"], ["+.nan", "string"], ["1_000", "string"],
+        ["2001-01-01", "string"], ["'12'", "string"], ["!!str 12", "string"],
+        ["!!float 12", "float"], ["! 12", "string"], ["- 1", "list"],
+        ["99999999999999999999", "float"]
+    ]
+    for one in cases {
+        if kindText(one[0]) != one[1] {
+            panic(one[0] + " is " + kindText(one[0]))
+        }
+    }
+}
+
+test "errors tell where they are" {
+    expect(
+        errorOf("a: 1\na: 2\n") ==
+        "line 2, column 5: key \"a\" is there twice"
+    )
+    expect(errorOf("a: *b\n") == "line 1, column 6: no value has the anchor b")
+    expect(errorOf("a: [1, 2\n") == "line 2, column 1: bracket is not closed")
+    expect(
+        errorOf("n: !!int x\n") ==
+        "line 1, column 11: \"x\" is not of type int"
+    )
+    expect(errorOf("--- 1\n--- 2\n") == "text has more than one document")
+    // No value can hold itself.
+    expect(errorOf("&a [*a]\n") != "none")
+}
+
+test "hostile texts are refused or stay small" {
+    var deep = ""
+    var count = 0
+    while count < 5000 {
+        deep += "["
+        count += 1
+    }
+    expect(text.Contains(errorOf(deep), "nest too deeply"))
+    var bomb = "a0: &a0 [x, x, x, x, x, x, x, x, x]\n"
+    count = 1
+    while count < 60 {
+        const last = "*a" + format.I32(count - 1)
+        const name = "a" + format.I32(count)
+        bomb += name + ": &" + name + " [" + last + ", " + last + ", " + last +
+            "]\n"
+        count += 1
+    }
+    const document = read(bomb)
+    expect(document.Len(document.Root()) == 60)
+    expect(text.ByteLen(document.Text()) < 4000)
+}
+
+test "a writer gives readable text" {
+    var out = yaml.NewWriter()
+    out.StartMap()
+    out.Key("name")
+    out.String("demo")
+    out.Key("answer")
+    out.String("yes")
+    out.Key("ports")
+    out.StartList()
+    out.Integer(80)
+    out.StartMap()
+    out.Key("from")
+    out.Float(1.0)
+    out.Key("on")
+    out.Bool(true)
+    out.End()
+    out.End()
+    out.Key("script")
+    out.String("set -e\n\nmake\n")
+    out.Key("empty")
+    out.StartList()
+    out.End()
+    out.Key("none")
+    out.Null()
+    out.End()
+    const written = out.Finish() else reason {
+        panic(reason)
+    }
+    expect(
+        written ==
+        "name: demo\nanswer: \"yes\"\nports:\n  - 80\n" +
+        "  - from: 1.0\n    \"on\": true\nscript: |\n  set -e\n\n" +
+        "  make\nempty: []\nnone: null\n"
+    )
+}
+
+fn mistake(write fn(&yaml.Writer) void) String {
+    var out = yaml.NewWriter()
+    write(&out)
+    match out.Finish() {
+        Ok(written): "none"
+        Err(reason): text.Copy(reason)
+    }
+}
+
+test "a writer tells what had no place" {
+    expect(mistake(fn(&out yaml.Writer) void {}) == "nothing is written")
+    expect(mistake(fn(&out yaml.Writer) void {
+        out.StartMap()
+        out.Integer(1)
+    }) == "a map needs a key first")
+    expect(mistake(fn(&out yaml.Writer) void {
+        out.StartList()
+        out.Key("a")
+    }) == "a key has no place here")
+    expect(mistake(fn(&out yaml.Writer) void {
+        out.StartMap()
+        out.Key("a")
+        out.End()
+    }) == "a key has no value")
+    expect(mistake(fn(&out yaml.Writer) void {
+        out.StartList()
+    }) == "a list or map is not ended")
+    expect(mistake(fn(&out yaml.Writer) void {
+        out.Integer(1)
+        out.Integer(2)
+    }) == "a document holds one value")
+    expect(mistake(fn(&out yaml.Writer) void {
+        out.End()
+    }) == "nothing is open")
+}
+
+test "comments are the only thing a rewrite loses" {
+    const source = "# head\na: &x {k: 1} # tail\nb: *x\n? [c, d]\n: !mine e\n"
+    expect(
+        read(source).Text() ==
+        "a: &a1\n  k: 1\nb: *a1\n? - c\n  - d\n: !mine e\n"
+    )
+}
+
+test "real numbers come back the same" {
+    for value in [0.1, -0.0, 1e300, 5e-324, 123456789.125, -1e21] {
+        var out = yaml.NewWriter()
+        out.Float(value)
+        const written = out.Finish() else reason {
+            panic(reason)
+        }
+        const document = read(written)
+        const got = document.AsFloat(document.Root()) else {
+            panic(written)
+        }
+        expect(math.Bits(got) == math.Bits(value))
+    }
+}
+
+struct cases {
+    data own bytes.Bytes
+    size u64
+    at u64
+
+    fn take(&self, size u64) own bytes.Bytes {
+        const part = self.data.Slice(self.at, self.at + size) else {
+            panic("cases are cut short")
+        }
+        self.at += size
+        part
+    }
+
+    fn word(&self) String {
+        const start = self.at
+        while true {
+            const code = self.data.At(self.at) else {
+                panic("cases are cut short")
+            }
+            if code == 32 || code == 10 {
+                break
+            }
+            self.at += 1
+        }
+        const part = self.data.Slice(start, self.at) else {
+            panic("slice")
+        }
+        self.at += 1
+        const out = part.Text() else {
+            panic("word")
+        }
+        out
+    }
+
+    fn number(&self) u64 {
+        const value = parse.U64(self.word()) else {
+            panic("size")
+        }
+        value
+    }
+}
+
+fn openCases(path String) cases {
+    const data = fs.ReadBytesSync(path, 4194304) else {
+        panic("cannot read " + path)
+    }
+    const size = data.Len() else {
+        panic("length")
+    }
+    cases { data = data size = size at = 0 }
+}
+
+fn shownNode(document yaml.Document, node yaml.Node) String {
+    match document.Kind(node) {
+        Null: "null"
+        Bool: shownBool(document, node)
+        Integer: shownNumber(document, node)
+        Float: shownNumber(document, node)
+        String: sized(document.Written(node))
+        List: shownList(document, node)
+        Map: shownMap(document, node)
+    }
+}
+
+fn sized(value String) String {
+    format.U64(text.ByteLen(value)) + ":" + value
+}
+
+fn shownBool(document yaml.Document, node yaml.Node) String {
+    const value = document.AsBool(node) else {
+        return "no bool"
+    }
+    format.Bool(value)
+}
+
+fn shownNumber(document yaml.Document, node yaml.Node) String {
+    const value = document.AsFloat(node) else {
+        return "no number"
+    }
+    "d" + format.U64(math.Bits(value))
+}
+
+fn shownList(document yaml.Document, node yaml.Node) String {
+    var out = "["
+    document.Each(node, fn(item yaml.Node) void capture(document, &out) {
+        out += shownNode(document, item) + ","
+    })
+    out + "]"
+}
+
+fn shownMap(document yaml.Document, node yaml.Node) String {
+    var fields = array.New<String>()
+    document.EachField(
+        node,
+        fn(key yaml.Node, value yaml.Node) void capture(document, &fields) {
+            const name = document.Written(key)
+            // A zero byte keeps the order that of the names.
+            fields.Push(
+                name + "\0" + sized(name) + "=" + shownNode(document, value)
+            )
+        }
+    )
+    array.Sort<String>(&fields, text.Compare)
+    var out = "{"
+    for field in fields {
+        const cut = text.Find(field, "\0") else {
+            panic("field")
+        }
+        out += sliceOf(field, cut + 1, text.ByteLen(field)) + ","
+    }
+    out + "}"
+}
+
+fn checkMeaning(name String, source String, want String) void {
+    const documents = yaml.ParseAll(source) else reason {
+        panic(name + ": " + reason)
+    }
+    var got = ""
+    var again = ""
+    for document in documents {
+        got += shownNode(document, document.Root()) + "\n"
+        const written = document.Text()
+        const copy = yaml.Parse(written) else reason {
+            panic(name + " written: " + reason + "\n" + written)
+        }
+        again += shownNode(copy, copy.Root()) + "\n"
+    }
+    if again != want {
+        panic(name + ": written and read\n" + again + "\nnot\n" + want)
+    }
+    if got != want {
+        panic(name + ": got\n" + got + "\nnot\n" + want)
+    }
+}
+
+test "the official suite passes" {
+    var from = openCases("yaml/suite.bin")
+    var seen = 0
+    var failed = ""
+    var count = 0
+    var compared = 0
+    while from.at < from.size {
+        const name = from.word()
+        const first = from.number()
+        const second = from.number()
+        const third = from.number()
+        const source = from.take(first).Text() else {
+            panic(name + " is not text")
+        }
+        const want = from.take(second).Text() else {
+            panic(name + " is not text")
+        }
+        const meant = from.take(third).Text() else {
+            panic(name + " is not text")
+        }
+        if meant != "" {
+            checkMeaning(name, source, meant)
+            compared += 1
+        }
+        // A text that the suite calls wrong has no events.
+        if want == "" {
+            match yaml.ParseAll(source) {
+                Ok(read): {
+                    count += 1
+                    failed += name + " was read\n"
+                }
+                Err(reason): {}
+            }
+        }
+        seen += 1
+    }
+    if count > 0 {
+        panic(format.I32(count) + " failed\n" + failed)
+    }
+    expect(seen == 402 && compared > 250)
+}

@@ -1,0 +1,37 @@
+package std.toml
+
+// Reports whether a byte is a decimal digit.
+fn isDigit(code i32) bool
+{
+    if code < 48 || code > 57 return false
+    true
+}
+
+// Reports whether a byte may stand in a key without quotes.
+fn isBare(code i32) bool
+{
+    if isDigit(code) return true
+    if code >= 65 && code <= 90 return true
+    if code >= 97 && code <= 122 return true
+    if code == 45 || code == 95 return true
+    false
+}
+
+// Reports whether a control character may not be written as it is. Tab may,
+// and the end of the document reads as -1.
+fn isForbidden(code i32) bool
+{
+    if code == 9 return false
+    if code >= 0 && code < 32 return true
+    if code == 127 return true
+    false
+}
+
+// Returns the value of a digit of any base up to sixteen, or 16.
+fn digitOf(code i32) i32
+{
+    if code >= 48 && code <= 57 return code - 48
+    if code >= 65 && code <= 70 return code - 55
+    if code >= 97 && code <= 102 return code - 87
+    16
+}

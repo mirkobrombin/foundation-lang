@@ -108,11 +108,11 @@ grep -q 'science.math' downloaded/foundation.lock
 "./downloaded-program$suffix"
 
 stage="a package that the registry has"
-printf 'import toml\n\nfn main() i32 { 0 }\n' > registry-hint.fn
+printf 'import regex\n\nfn main() i32 { 0 }\n' > registry-hint.fn
 if "$root/bin/foundationc$suffix" check registry-hint.fn > registry-hint.txt 2>&1; then
     exit 1
 fi
-grep -q 'dependency toml [0-9.]* registry foundation' registry-hint.txt
+grep -q 'dependency regex [0-9.]* registry foundation' registry-hint.txt
 
 stage="MCP tools and scaffolding"
 mcp="$root/bin/foundation-mcp$suffix"
@@ -132,7 +132,7 @@ FOUNDATION_MCP_OFFLINE=1 "$mcp" stdio > mcp-project.jsonl <<'JSON'
 {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"project_init","arguments":{"path":"order demo","name":"example.other","kind":"library"}}}
 {"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"sdk_check_update"}}
 {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"guide","arguments":{"topic":"std.map"}}}
-{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"reference_search","arguments":{"query":"toml"}}}
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"reference_search","arguments":{"query":"regex"}}}
 JSON
 grep -q "\"name\":\"foundation-mcp\",\"version\":\"$version\"" mcp-project.jsonl
 grep '"id":2,' mcp-project.jsonl | grep -q '"name":"project_verify"'
@@ -146,7 +146,7 @@ grep '"id":1,' mcp-project.jsonl | grep -qv '"instructions"'
 grep '"id":2,' mcp-project.jsonl | grep -q '"name":"sdk_check_update"'
 grep '"id":9,' mcp-project.jsonl | grep -q 'Unable to check for Foundation SDK updates.'
 grep '"id":10,' mcp-project.jsonl | grep -q 'fn Find<K, V>'
-grep '"id":11,' mcp-project.jsonl | grep -q 'dependency toml [0-9.]* registry foundation'
+grep '"id":11,' mcp-project.jsonl | grep -q 'dependency regex [0-9.]* registry foundation'
 grep -q '^name example.order$' 'order demo/foundation.package'
 test -f 'order demo/foundation.lock'
 test -f 'order demo/.github/workflows/foundation.yml'

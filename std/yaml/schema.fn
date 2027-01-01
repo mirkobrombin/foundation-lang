@@ -1,0 +1,158 @@
+package std.yaml
+
+import std.math
+import std.parse
+import std.text
+
+// Tells what a value is.
+enum Kind {
+    // Nothing: `null`, `~` or an empty value.
+    Null
+    // True or false.
+    Bool
+    // A whole number of 64 bits with a sign.
+    Integer
+    // A real number.
+    Float
+    // A string.
+    String
+    // A list of values.
+    List
+    // A map of keys to values.
+    Map
+}
+
+enum held {
+    Nothing
+    Truth(bool)
+    Whole(i64)
+    Real(f64)
+    Written
+}
+
+fn kindOf(held held) Kind {
+    match held {
+        Nothing: .Null
+        Truth(value): .Bool
+        Whole(value): .Integer
+        Real(value): .Float
+        Written: .String
+    }
+}
+
+// Finds what a scalar without quotes and tag means, by the core schema of
+// YAML 1.2.
+fn resolved(value String) held {
+    if value == "" || value == "~" return .Nothing
+    if value == "null" || value == "Null" || value == "NULL" return .Nothing
+    if value == "true" || value == "True" || value == "TRUE" {
+        return .Truth(true)
+    }
+    if value == "false" || value == "False" || value == "FALSE" {
+        return .Truth(false)
+    }
+    numeric(value)
+}
+
+fn numeric(value String) held {
+    const first = byteOf(value, 0)
+    const signed = first == 43 || first == 45
+    if !signed && first != 46 && (first < 48 || first > 57) return .Written
+    if text.StartsWith(value, "0x") return based(value, 16)
+    if text.StartsWith(value, "0o") return based(value, 8)
+    if value == ".nan" || value == ".NaN" || value == ".NAN" {
+        return .Real(math.FromBits(0x7FF8000000000000))
+    }
+    if !signed return unsigned(value, value, false)
+    const rest = sliceOf(value, 1, text.ByteLen(value))
+    if first == 43 return unsigned(rest, rest, false)
+    unsigned(rest, value, true)
+}
+
+// Finds what the part after a sign means. `plain` is the number with its
+// minus.
+fn unsigned(rest String, plain String, negative bool) held {
+    if rest == ".inf" || rest == ".Inf" || rest == ".INF" {
+        const infinite = math.FromBits(0x7FF0000000000000)
+        return .Real(-infinite if negative else infinite)
+    }
+    if isNumber(rest) {
+        const whole = parse.I64(plain) else {
+            return real(plain)
+        }
+        return .Whole(whole)
+    }
+    if isReal(rest) return real(plain)
+    .Written
+}
+
+fn real(value String) held {
+    const scanned = parse.F64Prefix(value)
+    .Real(scanned.Value)
+}
+
+fn based(value String, base i32) held {
+    const size = text.ByteLen(value)
+    var out i64 = 0
+    var at u64 = 2
+    while at < size {
+        const digit = digitOf(byteOf(value, at))
+        if digit >= base return .Written
+        // A number past 64 bits stays as it is written.
+        if out > (9223372036854775807 - 15) / 16 return .Written
+        out = out * i64.From(base) + i64.From(digit)
+        at += 1
+    }
+    if size == 2 return .Written
+    .Whole(out)
+}
+
+// Reports whether a text is digits with a point or an exponent.
+fn isReal(value String) bool {
+    var at = digitsEnd(value, 0)
+    var digits = at
+    if byteOf(value, at) == 46 {
+        const end = digitsEnd(value, at + 1)
+        digits += end - at - 1
+        at = end
+    }
+    if digits == 0 return false
+    const code = byteOf(value, at)
+    if code == 69 || code == 101 {
+        const sign = byteOf(value, at + 1)
+        at += 2 if sign == 43 || sign == 45 else 1
+        const end = digitsEnd(value, at)
+        if end == at return false
+        at = end
+    }
+    at == text.ByteLen(value)
+}
+
+fn digitsEnd(value String, start u64) u64 {
+    var at = start
+    while byteOf(value, at) >= 48 && byteOf(value, at) <= 57 {
+        at += 1
+    }
+    at
+}
+
+// Finds what a scalar with a tag means. Tags of the program itself leave a
+// string.
+fn tagged(tag String, value String) Result<held, String> {
+    const base = "tag:yaml.org,2002:"
+    if !text.StartsWith(tag, base) return .Ok(.Written)
+    const name = sliceOf(tag, text.ByteLen(base), text.ByteLen(tag))
+    if name == "str" return .Ok(.Written)
+    const found = resolved(value)
+    const kind = kindOf(found)
+    if name == "float" && kind == .Integer return .Ok(real(value))
+    const fits = (name == "null" && kind == .Null) ||
+        (name == "bool" && kind == .Bool) ||
+        (name == "int" && kind == .Integer) ||
+        (name == "float" && kind == .Float)
+    if fits return .Ok(found)
+    const known = name == "null" || name == "bool" || name == "int" ||
+        name == "float"
+    if known return .Err("\"" + value + "\" is not of type " + name)
+    .Ok(.Written)
+}

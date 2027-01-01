@@ -44,9 +44,13 @@ fn listedPackages(sdkRoot String) own arena<listedPackage> {
     packages
 }
 
-/// What to do about a package that an import does not find, where the registry has it. A name
-/// under std or foundation counts as the one behind it.
+/// What to do about a package that an import does not find, where the standard library or the
+/// registry has it. A name under std or foundation counts as the one behind it.
 fn missingPackageHint(sdkRoot String, name String) String {
+    const library = "std." + name
+    if projectSdkPackageExists(sdkRoot, library) {
+        return "; the standard library has it, write `import " + library + "`"
+    }
     var wanted = text.Copy(name)
     for family in ["std.", "foundation."] {
         if text.StartsWith(name, family) {

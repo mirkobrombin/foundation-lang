@@ -1,0 +1,234 @@
+import std.cli
+import std.text
+
+fn sliceOf(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else { return "" }
+    part
+}
+
+// A program with commands, as the tests use it.
+fn sample() cli.Command {
+    var remote = cli.New("remote", "Work with other copies")
+    var add = cli.New("add", "Add a copy")
+    add.Argument(cli.Argument { Name = "name" Help = "How to call it" })
+    add.Argument(cli.Argument { Name = "url" Help = "Where it is" })
+    add.Flag(cli.Flag {
+        Name = "depth"
+        Kind = .Integer
+        Value = "COUNT"
+        Help = "How much history to take"
+        Default = "0"
+    })
+    remote.Command($add)
+    const remove = cli.New("remove", "Forget a copy")
+    remote.Command($remove)
+    var show = cli.New("show", "Show a file")
+    show.Argument(cli.Argument { Name = "file" Repeated = true })
+    show.Argument(cli.Argument { Name = "target" Optional = false })
+    show.Flag(cli.Flag {
+        Name = "format"
+        Short = "f"
+        Help = "How to write it"
+        Choices = "json,yaml,text"
+        Default = "text"
+        Env = "TOOL_FORMAT"
+    })
+    show.Flag(cli.Flag { Name = "scale" Kind = .Number })
+    show.Flag(cli.Flag { Name = "tag" Short = "t" Repeated = true })
+    var tool = cli.New("tool", "Keeps things in order")
+    tool.Version("1.2.0")
+    tool.Flag(cli.Flag {
+        Name = "verbose"
+        Short = "v"
+        Kind = .Switch
+        Help = "Say more"
+    })
+    tool.Flag(cli.Flag { Name = "config" Short = "c" Value = "FILE" })
+    tool.Command($remote)
+    tool.Command($show)
+    tool
+}
+
+fn nothing(name String) Option<String> {
+    .None
+}
+
+fn given(words [String]) cli.Given {
+    match sample().ParseWith(words, nothing) {
+        Run(values): values
+        Show(shown): panic("shown: " + shown)
+        Wrong(reason): panic(reason)
+    }
+}
+
+fn wrong(words [String]) String {
+    match sample().ParseWith(words, nothing) {
+        Run(values): "ran " + values.Command()
+        Show(shown): "shown"
+        Wrong(reason): firstLine(reason)
+    }
+}
+
+fn firstLine(value String) String {
+    const end = text.Find(value, "\n") else {
+        return text.Copy(value)
+    }
+    sliceOf(value, 0, end)
+}
+
+fn shown(words [String]) String {
+    match sample().ParseWith(words, nothing) {
+        Run(values): "ran"
+        Show(shown): shown
+        Wrong(reason): reason
+    }
+}
+
+test "commands take their own options and those around them" {
+    const values = given([
+            "-v", "remote", "add", "--depth=3", "home", "-vc", "x.toml",
+            "ssh://a"
+        ])
+    expect(values.Command() == "remote add")
+    expect(values.Text("name") == "home" && values.Text("url") == "ssh://a")
+    const depth = values.Integer("depth") else {
+        panic("depth")
+    }
+    expect(depth == 3)
+    expect(values.Count("verbose") == 2 && values.On("verbose"))
+    expect(values.Text("config") == "x.toml")
+    expect(!values.On("format") && !values.Has("format"))
+}
+
+test "values come in every form" {
+    const values = given([
+            "show", "-fjson", "-t", "a", "-t=b", "--tag=", "--scale", "-1.5",
+            "x",
+            "-7", "-", "--", "--last"
+        ])
+    expect(values.Text("format") == "json")
+    const tags = values.All("tag")
+    expect(tags.Len() == 3 && values.Text("tag") == "")
+    const scale = values.Number("scale") else {
+        panic("scale")
+    }
+    expect(scale == -1.5)
+    expect(values.All("file").Len() == 3)
+    expect(values.Text("file") == "-" && values.Text("target") == "--last")
+}
+
+test "what is not given comes from the environment or a default" {
+    const found = sample().ParseWith(
+        ["show", "a", "b"],
+        fn(name String) Option<String> {
+            if text.Equal(name, "TOOL_FORMAT") return .Some("yaml")
+            .None
+        }
+    )
+    match found {
+        Run(values): {
+            expect(values.Text("format") == "yaml" && !values.Has("format"))
+        }
+        _: panic("refused")
+    }
+    expect(given(["show", "a", "b"]).Text("format") == "text")
+    const refused = sample().ParseWith(
+        ["show", "a", "b"],
+        fn(name String) Option<String> {
+            .Some("xml")
+        }
+    )
+    match refused {
+        Wrong(reason): expect(
+            firstLine(reason) ==
+            "tool: TOOL_FORMAT must be one of json, yaml, text, not \"xml\""
+        )
+        _: panic("taken")
+    }
+}
+
+test "mistakes are explained" {
+    expect(wrong([]) == "tool: a command is needed")
+    expect(
+        wrong(["shwo"]) ==
+        "tool: unknown command \"shwo\"; did you mean show?"
+    )
+    expect(wrong(["zzzzzz"]) == "tool: unknown command \"zzzzzz\"")
+    expect(
+        wrong(["show", "--fromat", "json"]) ==
+        "tool: unknown option --fromat; did you mean --format?"
+    )
+    expect(wrong(["-x"]) == "tool: unknown option -x")
+    expect(
+        wrong(["show", "--tag"]) == "tool: option --tag needs a value"
+    )
+    expect(
+        wrong(["--verbose=1"]) == "tool: option --verbose takes no value"
+    )
+    expect(
+        wrong(["-c", "a", "-c", "b"]) == "tool: option --config is there twice"
+    )
+    expect(wrong(["show", "a"]) == "tool: file is missing")
+    expect(
+        wrong(["remote", "add", "a", "b", "c"]) ==
+        "tool: unexpected argument \"c\""
+    )
+    expect(
+        wrong(["remote", "add", "a", "b", "--depth", "x"]) ==
+        "tool: --depth must be a whole number, not \"x\""
+    )
+    expect(
+        shown(["remote", "add"]) ==
+        "tool: name is missing\nTry 'tool remote add --help'.\n"
+    )
+}
+
+test "a needed option is asked for" {
+    var tool = cli.New("tool", "")
+    tool.Flag(cli.Flag { Name = "key" Required = true Env = "KEY" })
+    match tool.ParseWith([], nothing) {
+        Wrong(reason): {
+            expect(firstLine(reason) == "tool: option --key is missing")
+        }
+        _: panic("taken")
+    }
+}
+
+test "the help tells everything" {
+    expect(shown(["--version"]) == "tool 1.2.0\n")
+    expect(shown(["remote", "add", "-V"]) == "tool 1.2.0\n")
+    const help = "How to write it"
+    expect(text.Contains(shown(["show", "--help"]), help))
+    expect(shown(["help", "show"]) == shown(["show", "-h"]))
+    expect(
+        shown(["--help"]) ==
+        "Keeps things in order\n\n" +
+        "Usage: tool [OPTIONS] <COMMAND>\n\n" + "Commands:\n" +
+        "  remote               Work with other copies\n" +
+        "  show                 Show a file\n\n" + "Options:\n" +
+        "  -v, --verbose        Say more\n" +
+        "  -c, --config <FILE>\n" +
+        "  -h, --help           Show this help\n" +
+        "  -V, --version        Show the version\n"
+    )
+    const lines = linesOver(shown(["show", "--help"]), 80)
+    expect(lines == 0)
+}
+
+fn linesOver(value String, most u64) i32 {
+    var over = 0
+    var used u64 = 0
+    var at u64 = 0
+    while at < text.ByteLen(value) {
+        used += 1
+        const code = text.ByteAt(value, at) else { 0 }
+        if code == 10 {
+            used = 0
+        }
+        if used > most {
+            over += 1
+        }
+        at += 1
+    }
+    over
+}

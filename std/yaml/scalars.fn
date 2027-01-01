@@ -1,0 +1,498 @@
+package std.yaml
+
+import std.simd
+import std.text
+
+methods reader {
+    // Reports whether a plain scalar can start here.
+    fn startsPlain(self, flow bool) bool {
+        const code = self.peek()
+        if isGap(code) || isFlowSign(code) return false
+        if code == 45 || code == 63 || code == 58 {
+            return self.goesOn(self.ahead(1), flow)
+        }
+        // None of the signs that start something else: # & * ! | > ' " % @ `
+        const sign = code == 35 || code == 38 || code == 42 || code == 33 || code == 124 ||
+            code == 62 || code == 39 || code == 34 || code == 37 || code == 64 || code == 96
+        !sign || code > 127
+    }
+
+    // Reports whether a byte goes on with a plain scalar.
+    fn goesOn(self, code i32, flow bool) bool {
+        !isGap(code) && !(flow && isFlowSign(code))
+    }
+
+    // Reads the part of a plain scalar on this line, without the blanks at
+    // its end.
+    fn plainLine(&self, flow bool) String {
+        const start = self.at
+        const end = plainLineEnd(self.source, start, self.lineStart, flow)
+        self.at = end
+        self.part(start, end)
+    }
+
+    // Reads a plain scalar, over all lines that are further in than its
+    // parent.
+    fn plain(&self, parent i64, flow bool) piece {
+        // Most plain scalars are on one line, and are a part of the source.
+        const start = self.at
+        const end = plainLineEnd(self.source, start, self.lineStart, flow)
+        self.at = end
+        var whole = ""
+        var joined = false
+        while self.ok() {
+            const at = self.at
+            const lineStart = self.lineStart
+            const breaks = self.breaks()
+            var goes = breaks > 0 && !self.ended() && !self.atComment()
+            goes = goes && self.indent() > parent
+            var next = ""
+            if goes {
+                next = self.plainLine(flow)
+            }
+            if next == "" {
+                self.at = at
+                self.lineStart = lineStart
+                break
+            }
+            if !joined {
+                whole = self.part(start, end)
+                joined = true
+            }
+            whole = whole + folded(breaks) + next
+        }
+        piece { plain = !joined from = start to = end whole = whole }
+    }
+
+    // Goes over blanks and line ends, and counts the line ends.
+    fn breaks(&self) i32 {
+        var count = 0
+        self.blanks()
+        while isBreak(self.peek()) {
+            self.newline()
+            count += 1
+            if self.atMark() return count
+            self.blanks()
+        }
+        count
+    }
+
+    // Goes over the line ends inside quotes.
+    fn quotedBreaks(&self, parent i64) i32 {
+        const count = self.breaks()
+        if self.atMark() {
+            self.fail("quote is not closed")
+        }
+        if self.indent() <= parent && self.at < self.size {
+            self.fail("line is not indented enough")
+        }
+        count
+    }
+
+    fn single(&self, parent i64) String {
+        self.at += 1
+        var out = text.NewBuilder()
+        // Holds blanks that count only when the line goes on.
+        var space = self.at
+        var start = self.at
+        while self.ok() {
+            const code = self.peek()
+            if code == -1 {
+                self.fail("quote is not closed")
+                return ""
+            }
+            if code == 39 && self.ahead(1) != 39 {
+                break
+            }
+            if code == 39 {
+                out.Add(self.part(start, self.at + 1))
+                self.at += 2
+                start = self.at
+                space = self.at
+                continue
+            }
+            if isBreak(code) {
+                out.Add(self.part(start, space))
+                out.Add(folded(self.quotedBreaks(parent)))
+                start = self.at
+                space = self.at
+                continue
+            }
+            self.at += 1
+            if code != 32 && code != 9 {
+                space = self.at
+            }
+        }
+        out.Add(self.part(start, self.at))
+        self.at += 1
+        out.Take()
+    }
+
+    fn double(&self, parent i64) String {
+        self.at += 1
+        var out = text.NewBuilder()
+        var space = self.at
+        var start = self.at
+        while self.ok() && self.peek() != 34 {
+            const code = self.peek()
+            if code == -1 {
+                self.fail("quote is not closed")
+                return ""
+            }
+            if code == 92 || isBreak(code) {
+                if code == 92 {
+                    out.Add(self.part(start, self.at))
+                    out.Add(self.escape(parent))
+                } else {
+                    out.Add(self.part(start, space))
+                    out.Add(folded(self.quotedBreaks(parent)))
+                }
+                start = self.at
+                space = self.at
+                continue
+            }
+            self.at += 1
+            if code != 32 && code != 9 {
+                space = self.at
+            }
+        }
+        out.Add(self.part(start, self.at))
+        self.at += 1
+        out.Take()
+    }
+
+    // Reads a backslash and what it stands for.
+    fn escape(&self, parent i64) String {
+        self.at += 1
+        const code = self.peek()
+        if isBreak(code) {
+            // The line goes on without a space.
+            return repeated("\n", self.quotedBreaks(parent) - 1)
+        }
+        self.at += 1
+        if code == 120 return self.codePoint(2)
+        if code == 117 return self.codePoint(4)
+        if code == 85 return self.codePoint(8)
+        const value = escaped(code)
+        if value < 0 {
+            self.at -= 1
+            self.fail("unknown escape")
+            return ""
+        }
+        character(value)
+    }
+
+    fn codePoint(&self, digits i32) String {
+        var value = 0
+        var left = digits
+        while left > 0 {
+            const digit = digitOf(self.peek())
+            if digit == 16 || value > 1114111 {
+                self.fail("bad escape")
+                return ""
+            }
+            value = value * 16 + digit
+            self.at += 1
+            left -= 1
+        }
+        if value > 1114111 || (value >= 55296 && value <= 57343) {
+            self.fail("no such character")
+            return ""
+        }
+        character(value)
+    }
+
+    // Reads a literal or folded scalar.
+    fn block(&self, parent i64) String {
+        const fold = self.peek() == 62
+        self.at += 1
+        const header = self.header()
+        if !self.ok() return ""
+        var indent = header.indent
+        if indent > 0 && parent > 0 {
+            indent += parent
+        }
+        if indent == 0 {
+            indent = self.blockIndent(parent)
+        }
+        var lines = blockLines { out = text.NewBuilder() fold = fold }
+        while self.at < self.size && !self.atMark() {
+            if !self.blockLine(indent, &lines) {
+                break
+            }
+        }
+        lines.ending(header.chomp)
+    }
+
+    // Reads one line of a block scalar. Returns false at a line that is
+    // further out, which is left unread.
+    fn blockLine(&self, indent i64, &lines blockLines) bool {
+        const most = u64.From(indent) else 0
+        self.at = spacesUpTo(self.source, self.at, self.lineStart + most)
+        if isBreak(self.peek()) {
+            self.newline()
+            lines.blanks += 1
+            return true
+        }
+        if self.at >= self.size {
+            // The end of the text ends its last line too.
+            if self.column() > 0 {
+                lines.blanks += 1
+            }
+            return false
+        }
+        if self.column() < indent {
+            self.at = self.lineStart
+            return false
+        }
+        const start = self.at
+        self.at = breakFrom(self.source, start)
+        lines.add(self.part(start, self.at))
+        if self.at < self.size {
+            self.newline()
+        }
+        true
+    }
+
+    // Finds the indentation of a block scalar from its first line with
+    // anything on it, and stays where it is.
+    fn blockIndent(&self, parent i64) i64 {
+        const at = self.at
+        const lineStart = self.lineStart
+        const widest = self.blankLines()
+        const found = self.column()
+        const inside = found > parent
+        if !inside && self.peek() == 9 {
+            self.fail("a tab cannot indent")
+        }
+        if inside && self.at < self.size && widest > found {
+            self.fail("blank line is indented too far")
+        }
+        self.at = at
+        self.lineStart = lineStart
+        if inside && found > widest return found
+        if widest > parent return widest
+        parent + 1
+    }
+
+    // Goes over blank lines and the spaces of the next one. Returns the most
+    // spaces a blank line had.
+    fn blankLines(&self) i64 {
+        var widest i64 = 0
+        while true {
+            while self.peek() == 32 {
+                self.at += 1
+            }
+            if !isBreak(self.peek()) return widest
+            if self.column() > widest {
+                widest = self.column()
+            }
+            self.newline()
+        }
+        widest
+    }
+
+    fn header(&self) header {
+        var out = header { indent = 0 chomp = 0 }
+        while !isGap(self.peek()) && self.ok() {
+            const code = self.peek()
+            if code >= 49 && code <= 57 && out.indent == 0 {
+                out.indent = i64.From(code - 48)
+            } else {
+                if (code != 43 && code != 45) || out.chomp != 0 {
+                    self.fail("bad block scalar header")
+                }
+                out.chomp = code
+            }
+            self.at += 1
+        }
+        self.blanks()
+        if self.atComment() {
+            while !isBreak(self.peek()) && self.at < self.size {
+                self.at += 1
+            }
+        }
+        if isBreak(self.peek()) {
+            self.newline()
+            return out
+        }
+        if self.at < self.size {
+            self.fail("expected the end of the line")
+        }
+        out
+    }
+}
+
+struct header {
+    indent i64
+    // Holds the sign that tells what becomes of the last line ends, or zero.
+    chomp i32
+}
+
+// The lines of a block scalar that are read so far.
+struct blockLines {
+    out own text.Builder
+    fold bool
+    // Counts the blank lines since the last one with text.
+    blanks i32 = 0
+    any bool = false
+    // Tells whether the last line with text starts with a blank.
+    wide bool = false
+
+    fn add(&self, line String) void {
+        const first = byteOf(line, 0)
+        const wide = first == 32 || first == 9
+        var breaks = self.blanks
+        if self.any {
+            const joins = self.fold && !wide && !self.wide
+            if joins && breaks == 0 {
+                self.out.Add(" ")
+            }
+            if !joins {
+                breaks += 1
+            }
+        }
+        self.out.Add(repeated("\n", breaks))
+        self.out.Add(line)
+        self.blanks = 0
+        self.any = true
+        self.wide = wide
+    }
+
+    fn ending(&self, chomp i32) String {
+        if chomp == 45 return self.out.Take()
+        var breaks = 0
+        if self.any {
+            breaks = 1
+        }
+        if chomp == 43 {
+            breaks += self.blanks
+        }
+        self.out.Add(repeated("\n", breaks))
+        self.out.Take()
+    }
+}
+
+// Returns what stands for some line ends inside a scalar: a space for one,
+// and all but the first otherwise.
+fn folded(breaks i32) String {
+    if breaks == 1 return " "
+    repeated("\n", breaks - 1)
+}
+
+// Returns the code point an escape of one letter stands for, or -1.
+fn escaped(code i32) i32 {
+    if code == 48 return 0
+    if code == 97 return 7
+    if code == 98 return 8
+    if code == 116 || code == 9 return 9
+    if code == 110 return 10
+    escapedLate(code)
+}
+
+fn escapedLate(code i32) i32 {
+    if code == 118 return 11
+    if code == 102 return 12
+    if code == 114 return 13
+    if code == 101 return 27
+    if code == 32 || code == 34 || code == 47 || code == 92 return code
+    escapedWide(code)
+}
+
+fn escapedWide(code i32) i32 {
+    if code == 78 return 133
+    if code == 95 return 160
+    if code == 76 return 8232
+    if code == 80 return 8233
+    -1
+}
+
+// Where the part of a plain scalar on a line ends, without the blanks at its end. It ends at
+// the end of the line, at a colon that a gap follows, at a comment, and inside brackets at one
+// of their signs.
+fn plainLineEnd(data [u8], from u64, lineStart u64, flow bool) u64 {
+    if !flow return plainTextEnd(data, from, lineStart)
+    const size = u64.From(len(data))
+    var at = from
+    var end = from
+    while at < size {
+        const code = data[usize.From(at)]
+        if code == 10 || code == 13 { break }
+        if code == 58 {
+            if at + 1 >= size { break }
+            const next = data[usize.From(at + 1)]
+            const gap = next == 32 || next == 9 || next == 10 || next == 13
+            const sign = next == 44 || next == 91 || next == 93 || next == 123 || next == 125
+            if gap || (flow && sign) { break }
+        }
+        if code == 35 {
+            if at == lineStart { break }
+            const before = data[usize.From(at - 1)]
+            if before == 32 || before == 9 { break }
+        }
+        if flow && (code == 44 || code == 91 || code == 93 || code == 123 || code == 125) { break }
+        at += 1
+        if code != 32 && code != 9 { end = at }
+    }
+    end
+}
+
+// The same outside of brackets, sixteen bytes at a time.
+fn plainTextEnd(data [u8], from u64, lineStart u64) u64 {
+    const size = u64.From(len(data))
+    const control = Vector<u8, 16>.Splat(13)
+    const colon = Vector<u8, 16>.Splat(58)
+    const number = Vector<u8, 16>.Splat(35)
+    var at = from
+    while at < size {
+        if at + 16 <= size {
+            const block = Vector<u8, 16>.Read(data, usize.From(at))
+            const first = block.LessEqual(control).Or(block.Equal(colon)).Or(block.Equal(number))
+                .First()
+            if first >= 16 {
+                at += 16
+                continue
+            }
+            at += u64.From(first)
+        }
+        const code = data[usize.From(at)]
+        if code == 10 || code == 13 { break }
+        if code == 58 {
+            if at + 1 >= size { break }
+            const next = data[usize.From(at + 1)]
+            if next == 32 || next == 9 || next == 10 || next == 13 { break }
+        }
+        if code == 35 {
+            if at == lineStart { break }
+            const before = data[usize.From(at - 1)]
+            if before == 32 || before == 9 { break }
+        }
+        at += 1
+    }
+    // The blanks at the end do not count.
+    while at > from {
+        const code = data[usize.From(at - 1)]
+        if code != 32 && code != 9 { break }
+        at -= 1
+    }
+    at
+}
+
+// A scalar as it was read: a part of the source, or a text of its own when lines were joined.
+struct piece {
+    plain bool
+    from u64
+    to u64
+    whole String
+}
+
+// The first place from a position on that holds no space, at most up to another place.
+fn spacesUpTo(data [u8], from u64, limit u64) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    while at < size && at < limit {
+        if data[usize.From(at)] != 32 { break }
+        at += 1
+    }
+    at
+}

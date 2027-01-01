@@ -1,0 +1,797 @@
+package std.toml
+
+import std.array
+import std.date as dates
+import std.format
+import std.math
+import std.simd
+import std.text
+
+// Holds how deep arrays and inline tables may nest.
+fn deepest() i32 {
+    200
+}
+
+struct reader {
+    source String
+    size u64
+    at u64
+    // Holds what is wrong and where, empty while nothing is.
+    wrong String
+    depth i32
+    tree tree
+    // The keys of the header or the pair that is being read: for each one the word that names
+    // it and its hash.
+    names array.Array<u64>
+
+    // Returns the byte some places ahead, or -1 past the end.
+    fn ahead(self, by u64) i32 {
+        if self.at + by >= self.size return -1
+        const code = text.ByteAt(self.source, self.at + by) else {
+            return -1
+        }
+        const byte = i32.From(code) else {
+            return -1
+        }
+        byte
+    }
+
+    fn peek(self) i32 {
+        self.ahead(0)
+    }
+
+    fn failed(self) bool {
+        self.wrong != ""
+    }
+
+    fn fail(&self, reason String) void {
+        if self.wrong != "" return
+        self.wrong = place(self.source, self.at) + ": " + reason
+    }
+
+    fn accept(&self, code i32) bool {
+        if self.peek() != code return false
+        self.at += 1
+        true
+    }
+
+    fn expect(&self, code i32, name String) void {
+        if !self.accept(code) {
+            self.fail("expected " + name)
+        }
+    }
+
+    fn follows(self, part String) bool {
+        const end = self.at + text.ByteLen(part)
+        const next = text.Slice(self.source, self.at, end) else {
+            return false
+        }
+        next == part
+    }
+
+    fn part(self, start u64, end u64) String {
+        const found = text.Slice(self.source, start, end) else {
+            return ""
+        }
+        found
+    }
+
+    fn blanks(&self) void {
+        self.at = blanksEnd(self.source, self.at)
+    }
+
+    fn comment(&self) void {
+        if self.peek() != 35 return
+        self.at = commentEnd(self.source, self.at)
+        if self.at < self.size && !self.atLineEnd() {
+            self.fail("comment holds a control character")
+        }
+    }
+
+    fn atLineEnd(self) bool {
+        if self.peek() == 10 return true
+        self.peek() == 13 && self.ahead(1) == 10
+    }
+
+    fn lineEnd(&self) bool {
+        if !self.atLineEnd() return false
+        if self.peek() == 13 {
+            self.at += 1
+        }
+        self.at += 1
+        true
+    }
+
+    // Reads what may follow a value or a header on its line.
+    fn finishLine(&self) void {
+        self.blanks()
+        self.comment()
+        if self.at < self.size && !self.failed() && !self.lineEnd() {
+            self.fail("expected the end of the line")
+        }
+    }
+
+    // Skips blanks, lines and comments inside brackets.
+    fn space(&self) void {
+        while !self.failed() {
+            self.at = blanksEnd(self.source, self.at)
+            const code = self.peek()
+            if code != 35 && code != 10 && code != 13 return
+            self.comment()
+            if !self.lineEnd() return
+        }
+    }
+
+    fn document(&self) void {
+        // A byte order mark may come first.
+        const marked = self.peek() == 239 && self.ahead(1) == 187
+        if marked && self.ahead(2) == 191 {
+            self.at += 3
+        }
+        self.tree.setTail(0, self.at)
+        var table usize = 0
+        while self.at < self.size && !self.failed() {
+            // Plain lines are read in one go, up to the first line of another kind.
+            self.at = self.tree.plainLines(self.source, table, self.at)
+            if self.at >= self.size {
+                break
+            }
+            self.blanks()
+            const code = self.peek()
+            if code == 91 {
+                table = self.header()
+                // Most headers end their line.
+                const next = lineAfter(self.source, self.at)
+                if next != 0 && !self.failed() {
+                    self.at = next
+                    self.tree.setTail(table, self.at)
+                    continue
+                }
+            } else {
+                if code != 35 && !self.atLineEnd() && code != -1 {
+                    // The plain lines were read above, so this one takes the long way.
+                    self.pair(table)
+                    self.finishLine()
+                    self.tree.setTail(table, self.at)
+                    continue
+                }
+            }
+            self.finishLine()
+            if code == 91 {
+                self.tree.setTail(table, self.at)
+            }
+        }
+    }
+
+    // Reads a line with one plain key and one plain value in one pass, which most lines are.
+    // Any other line is left as it was.
+    fn plainLine(&self, table usize) bool {
+        const start = self.at
+        const quick = quickPair(self.source, start)
+        if quick.end == 0 return false
+        self.at = quick.start
+        if self.tree.named(self.source, table, quick.key, quick.hash) != 0 {
+            self.fail("\"" + self.shown(quick.key) + "\" is defined twice")
+            return true
+        }
+        const index = self.tree.addRow(table, true, quick.key, quick.hash, quick.kind,
+            quick.held, quick.payload, quick.start, quick.end)
+        self.tree.setOpening(index, start)
+        self.at = quick.next
+        true
+    }
+
+    fn header(&self) usize {
+        const start = self.at
+        self.at += 1
+        const listed = self.accept(91)
+        const count = self.keys()
+        self.expect(93, "]")
+        if listed {
+            self.expect(93, "]]")
+        }
+        if self.failed() return 0
+        const parent = self.above(count)
+        if self.failed() return 0
+        const key = self.names[count * 2 - 2]
+        const hash = self.names[count * 2 - 1]
+        if listed return self.listed(parent, key, hash, start)
+        self.named(parent, key, hash, start)
+    }
+
+    // Finds the table that holds the last of the keys of a header.
+    fn above(&self, count usize) usize {
+        var table usize = 0
+        var index usize = 0
+        while index + 1 < count {
+            const key = self.names[index * 2]
+            const hash = self.names[index * 2 + 1]
+            const found = self.tree.named(self.source, table, key, hash)
+            if found == 0 {
+                table = self.tree.addNode(table, true, key, hash, .Table, .Implied, 0)
+            } else {
+                table = self.inside(found, key)
+            }
+            index += 1
+        }
+        table
+    }
+
+    // The text of a key, for a message.
+    fn shown(self, key u64) String {
+        self.tree.nameText(self.source, key)
+    }
+
+    // Returns the table a header goes on into: the value itself, or the last
+    // table of a list.
+    fn inside(&self, index usize, key u64) usize {
+        const origin = self.tree.origin(index)
+        if origin == .Closed {
+            self.fail("\"" + self.shown(key) + "\" is already a value")
+            return 0
+        }
+        if origin == .Listed return self.tree.last(index)
+        index
+    }
+
+    fn named(&self, parent usize, key u64, hash u64, start u64) usize {
+        const found = self.tree.named(self.source, parent, key, hash)
+        if found == 0 {
+            return self.tree.addNode(parent, true, key, hash, .Table, .Header, start)
+        }
+        if self.tree.origin(found) != .Implied {
+            self.fail("\"" + self.shown(key) + "\" is defined twice")
+            return 0
+        }
+        self.tree.open(found, start)
+        found
+    }
+
+    fn listed(&self, parent usize, key u64, hash u64, start u64) usize {
+        var list = self.tree.named(self.source, parent, key, hash)
+        if list == 0 {
+            list = self.tree.addNode(parent, true, key, hash, .Array, .Listed, 0)
+        }
+        if self.tree.origin(list) != .Listed {
+            self.fail("\"" + self.shown(key) + "\" is defined twice")
+            return 0
+        }
+        self.tree.addNode(list, false, 0, 0, .Table, .Header, start)
+    }
+
+    // Reads keys joined by dots.
+    // Reads keys joined by dots into the names, and counts them.
+    fn keys(&self) usize {
+        self.names.Truncate(0)
+        // Keys without quotes are read in one pass.
+        const end = plainKeys(self.source, self.at, &self.names)
+        if end > 0 {
+            self.at = end
+            return self.names.Len() / 2
+        }
+        self.names.Truncate(0)
+        while !self.failed() {
+            self.blanks()
+            const key = self.key()
+            self.names.Push(key)
+            self.names.Push(self.tree.hashOf(self.source, key))
+            self.blanks()
+            if !self.accept(46) {
+                break
+            }
+        }
+        self.names.Len() / 2
+    }
+
+    fn key(&self) u64 {
+        const code = self.peek()
+        if code == 34 {
+            const quoted = self.basic()
+            return self.tree.keep($quoted)
+        }
+        if code == 39 {
+            const quoted = self.literal()
+            return self.tree.keep($quoted)
+        }
+        const start = self.at
+        self.at = bareEnd(self.source, start)
+        if self.at == start {
+            self.fail("expected a key")
+        }
+        start | (self.at << 32)
+    }
+
+    // Reads a key with its value into a table.
+    fn pair(&self, table usize) void {
+        const start = self.at
+        const count = self.keys()
+        self.expect(61, "=")
+        self.blanks()
+        if self.failed() return
+        var parent = table
+        var index usize = 0
+        while index + 1 < count {
+            parent = self.dotted(parent, self.names[index * 2], self.names[index * 2 + 1], start)
+            index += 1
+        }
+        if self.failed() return
+        const key = self.names[index * 2]
+        const hash = self.names[index * 2 + 1]
+        if self.tree.named(self.source, parent, key, hash) != 0 {
+            self.fail("\"" + self.shown(key) + "\" is defined twice")
+            return
+        }
+        const made = self.value(parent, true, key, hash)
+        self.tree.setOpening(made, start)
+    }
+
+    fn dotted(&self, table usize, key u64, hash u64, start u64) usize {
+        if self.failed() return 0
+        const found = self.tree.named(self.source, table, key, hash)
+        if found == 0 {
+            return self.tree.addNode(table, true, key, hash, .Table, .Dotted, start)
+        }
+        if self.tree.origin(found) != .Dotted {
+            self.fail("\"" + self.shown(key) + "\" is defined elsewhere")
+            return 0
+        }
+        found
+    }
+
+    // The value of a date and time that was read in one pass, when there is such a date and time.
+    fn stampEntry(self, stamp quickStamp) Option<entry> {
+        const date = dates.NewDate(stamp.year, stamp.month, stamp.day) else {
+            return .None
+        }
+        const clock = dates.NewClock(stamp.hour, stamp.minute, stamp.second, 0) else {
+            return .None
+        }
+        var out = newEntry(.Stamp, .Closed)
+        out.held = .Moment(dates.Combine(date, clock, stamp.offset))
+        .Some(out)
+    }
+
+    fn put(&self, parent usize, named bool, key u64, hash u64, $value entry) usize {
+        if named return self.tree.addNamed(parent, key, hash, $value)
+        self.tree.add(parent, $value)
+    }
+
+    // Reads a value into a table or an array.
+    fn value(&self, parent usize, named bool, key u64, hash u64) usize {
+        const start = self.at
+        const code = self.peek()
+        // A plain string or number is all in the words of its value.
+        if code == 34 || code == 39 {
+            const end = plainString(self.source, start)
+            if end > 0 {
+                self.at = end + 1
+                return self.tree.addRow(parent, named, key, hash, kindCode(.String), 2,
+                    (start + 1) | (end << 32), start, end + 1)
+            }
+        }
+        if code == 45 || code == 43 || (code >= 48 && code <= 57) {
+            const number = plainNumber(self.source, start)
+            if number.end > 0 {
+                self.at = number.end
+                if number.real {
+                    return self.tree.addRow(parent, named, key, hash, kindCode(.Float), 5,
+                        math.Bits(number.fraction), start, number.end)
+                }
+                return self.tree.addRow(parent, named, key, hash, kindCode(.Integer),
+                    wholeHeld(number.value), wholeSize(number.value), start, number.end)
+            }
+            // A date with a time and an offset in its usual spelling is read in one pass.
+            const stamp = plainStamp(self.source, start)
+            if stamp.end > 0 {
+                const made = self.stampEntry(stamp)
+                match made {
+                    Some(found): {
+                        self.at = stamp.end
+                        const index = self.put(parent, named, key, hash, $found)
+                        self.tree.close(index, start, self.at)
+                        return index
+                    }
+                    None: {}
+                }
+            }
+        }
+        if code == 91 || code == 123 {
+            if self.depth >= deepest() {
+                self.fail("values nest too deeply")
+                return 0
+            }
+            self.depth += 1
+            var index usize = 0
+            if code == 91 {
+                index = self.tree.addNode(parent, named, key, hash, .Array, .Closed, 0)
+                self.array(index)
+            } else {
+                index = self.tree.addNode(parent, named, key, hash, .Table, .Closed, 0)
+                self.inline(index)
+            }
+            self.depth -= 1
+            self.tree.close(index, start, self.at)
+            return index
+        }
+        const scalar = self.scalar(code)
+        if self.failed() return 0
+        const index = self.put(parent, named, key, hash, $scalar)
+        self.tree.close(index, start, self.at)
+        index
+    }
+
+    fn array(&self, index usize) void {
+        self.at += 1
+        self.space()
+        while !self.failed() && !self.accept(93) {
+            discard self.value(index, false, 0, 0)
+            self.space()
+            if self.peek() != 93 {
+                self.expect(44, ", or ]")
+                self.space()
+            }
+        }
+    }
+
+    fn inline(&self, index usize) void {
+        self.at += 1
+        self.space()
+        while !self.failed() && !self.accept(125) {
+            self.pair(index)
+            self.space()
+            if self.peek() != 125 {
+                self.expect(44, ", or }")
+                self.space()
+            }
+        }
+    }
+
+    fn scalar(&self, code i32) entry {
+        if code == 34 || code == 39 {
+            var out = newEntry(.String, .Closed)
+            // A string of one line without escapes is a part of the source.
+            const end = plainString(self.source, self.at)
+            if end > 0 {
+                out.held = .Plain(span { start = self.at + 1 end = end })
+                self.at = end + 1
+                return out
+            }
+            out.held = .Text(self.string())
+            return out
+        }
+        if begins(self.source, self.at, "true") || begins(self.source, self.at, "false") {
+            const truth = code == 116
+            self.at += 4 if truth else 5
+            var out = newEntry(.Bool, .Closed)
+            out.held = .Truth(truth)
+            return out
+        }
+        self.number()
+    }
+}
+
+// Whether a word stands at a place.
+fn begins(data [u8], from u64, word [u8]) bool {
+    const size = u64.From(len(word))
+    if from + size > u64.From(len(data)) return false
+    var index u64 = 0
+    while index < size {
+        if data[usize.From(from + index)] != word[usize.From(index)] return false
+        index += 1
+    }
+    true
+}
+
+fn keyAt(keys array.Array<String>, index usize) String {
+    if index >= keys.Len() return ""
+    text.Copy(keys[index])
+}
+
+// The first place from a position on that is not a blank.
+fn blanksEnd(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    while at < size {
+        const code = data[usize.From(at)]
+        if code != 32 && code != 9 { break }
+        at += 1
+    }
+    at
+}
+
+// The end of the line of a comment, or the control character that it may not hold.
+fn commentEnd(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    while at < size {
+        const code = data[usize.From(at)]
+        if code == 127 || (code < 32 && code != 9) { break }
+        at += 1
+    }
+    at
+}
+
+// The end of a key without quotes.
+fn bareEnd(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    if from + 16 > size return bareRest(data, from)
+    // Sixteen bytes are looked at together, which most keys have not.
+    const block = Vector<u8, 16>.Read(data, usize.From(from))
+    const small = block.Or(Vector<u8, 16>.Splat(32)).Subtract(Vector<u8, 16>.Splat(97))
+    const digit = block.Subtract(Vector<u8, 16>.Splat(48))
+    const word = small.Greater(Vector<u8, 16>.Splat(25)).And(digit.Greater(Vector<u8, 16>.Splat(9)))
+    const sign = block.NotEqual(Vector<u8, 16>.Splat(45)).And(block.NotEqual(Vector<u8, 16>.Splat(95)))
+    const other = word.And(sign)
+    const first = other.First()
+    if first < 16 return from + u64.From(first)
+    bareRest(data, from + 16)
+}
+
+fn bareRest(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    while at < size {
+        const code = data[usize.From(at)]
+        const letter = (code >= 97 && code <= 122) || (code >= 65 && code <= 90)
+        if !letter && (code < 48 || code > 57) && code != 45 && code != 95 { break }
+        at += 1
+    }
+    at
+}
+
+// Where the quote stands that ends a string of one line which holds no escape, and zero for
+// every other string.
+fn plainString(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    const quote = data[usize.From(from)]
+    var at = from + 1
+    // Sixteen bytes are looked at together while none of them can end the string or spoil it.
+    // The loop after that decides, so a byte that only seems to do so costs time and nothing
+    // else.
+    const closing = Vector<u8, 16>.Splat(quote)
+    const slash = Vector<u8, 16>.Splat(92)
+    const control = Vector<u8, 16>.Splat(31)
+    const last = Vector<u8, 16>.Splat(127)
+    while at + 16 <= size {
+        const block = Vector<u8, 16>.Read(data, usize.From(at))
+        var first = block.Equal(closing).First()
+        const escaped = block.Equal(slash).First()
+        if escaped < first { first = escaped }
+        const low = block.LessEqual(control).First()
+        if low < first { first = low }
+        const deleted = block.Equal(last).First()
+        if deleted < first { first = deleted }
+        if first < 16 {
+            at += u64.From(first)
+            break
+        }
+        at += 16
+    }
+    while at < size {
+        const code = data[usize.From(at)]
+        if code == quote { break }
+        if code == 127 || (code < 32 && code != 9) || (code == 92 && quote == 34) return 0
+        at += 1
+    }
+    if at >= size return 0
+    // Two quotes with a third one after them open a string of several lines.
+    if at == from + 1 && at + 1 < size && data[usize.From(at + 1)] == quote return 0
+    at
+}
+
+// Tells the line and column of a byte.
+fn place(source String, at u64) String {
+    var line = 1
+    var column = 1
+    var index u64 = 0
+    while index < at {
+        const code = text.ByteAt(source, index) else {
+            break
+        }
+        // Bytes that go on with a character do not count.
+        if code < 128 || code > 191 {
+            column += 1
+        }
+        if code == 10 {
+            line += 1
+            column = 1
+        }
+        index += 1
+    }
+    "line " + format.I32(line) + ", column " + format.I32(column)
+}
+
+// A line with one key without quotes and one plain value, read in one pass.
+struct quickLine {
+    // Holds the place after the value, or zero when the line needs the long way.
+    end u64
+    key u64
+    hash u64
+    // Tells the kind of the value and what its words hold.
+    kind u64
+    held u64
+    payload u64
+    // Holds where the value starts, and where the next line does.
+    start u64
+    next u64
+}
+
+fn quickPair(data [u8], from u64) quickLine {
+    var out = quickLine {
+        end = 0 key = 0 hash = 0 kind = 0 held = 0 payload = 0 start = 0 next = 0
+    }
+    const size = u64.From(len(data))
+    var at = from
+    at = bareEnd(data, at)
+    if at == from return out
+    const key = from | (at << 32)
+    const hash = hashedPart(data, from, at)
+    at = blanksEnd(data, at)
+    if at >= size || data[usize.From(at)] != 61 return out
+    at = blanksEnd(data, at + 1)
+    if at >= size return out
+    const start = at
+    // The key and the place of the value are known from here on, also when the value needs
+    // the long way.
+    out.key = key
+    out.hash = hash
+    out.start = start
+    const first = data[usize.From(at)]
+    var held u64 = 0
+    if first == 34 || first == 39 {
+        const quote = plainString(data, at)
+        if quote == 0 return out
+        out.kind = kindCode(.String)
+        held = 2
+        out.payload = (at + 1) | (quote << 32)
+        at = quote + 1
+    }
+    if held == 0 && first == 116 {
+        if !begins(data, at, "true") return out
+        out.kind = kindCode(.Bool)
+        held = 6
+        out.payload = 1
+        at += 4
+    }
+    if held == 0 && first == 102 {
+        if !begins(data, at, "false") return out
+        out.kind = kindCode(.Bool)
+        held = 6
+        at += 5
+    }
+    if held == 0 {
+        const number = plainNumber(data, at)
+        if number.end == 0 return out
+        if number.real {
+            out.kind = kindCode(.Float)
+            held = 5
+            out.payload = math.Bits(number.fraction)
+        } else {
+            out.kind = kindCode(.Integer)
+            held = wholeHeld(number.value)
+            out.payload = wholeSize(number.value)
+        }
+        at = number.end
+    }
+    // Only blanks and the end of the line may follow. A comment takes the long way.
+    var after = blanksEnd(data, at)
+    if after < size {
+        const code = data[usize.From(after)]
+        const ends = code == 10 || (code == 13 && after + 1 < size && data[usize.From(after + 1)] == 10)
+        if !ends return out
+        if code == 13 { after += 1 }
+        after += 1
+    }
+    out.next = after
+    out.end = at
+    out.held = held
+    out
+}
+
+// Reads keys without quotes joined by dots: for each one the word that names it and its hash.
+// Returns the place after them and the blanks that follow, or zero when a key needs the long way.
+fn plainKeys(data [u8], from u64, &names array.Array<u64>) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    while true {
+        at = blanksEnd(data, at)
+        const start = at
+        at = bareEnd(data, at)
+        if at == start return 0
+        names.Push(start | (at << 32))
+        names.Push(hashedPart(data, start, at))
+        at = blanksEnd(data, at)
+        if at >= size || data[usize.From(at)] != 46 return at
+        at += 1
+    }
+    0
+}
+
+// Where the next line starts when only blanks and the end of the line follow a place. Zero when
+// something else follows.
+fn lineAfter(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    var after = blanksEnd(data, from)
+    if after >= size return size
+    const code = data[usize.From(after)]
+    const ends = code == 10 || (code == 13 && after + 1 < size && data[usize.From(after + 1)] == 10)
+    if !ends return 0
+    if code == 13 { after += 1 }
+    after + 1
+}
+
+// The place after a plain value that stands at a place: a string of one line without escapes, a
+// number that plainNumber reads, or a truth. Zero for every other value.
+fn plainElementEnd(data [u8], at u64) u64 {
+    const size = u64.From(len(data))
+    if at >= size return 0
+    const first = data[usize.From(at)]
+    if first == 34 || first == 39 {
+        const quote = plainString(data, at)
+        if quote == 0 return 0
+        return quote + 1
+    }
+    if first == 116 || first == 102 {
+        var end = at + 5
+        if first == 116 {
+            if !begins(data, at, "true") return 0
+            end = at + 4
+        } else {
+            if !begins(data, at, "false") return 0
+        }
+        if end < size && !closes(data[usize.From(end)]) return 0
+        return end
+    }
+    plainNumber(data, at).end
+}
+
+// The place after the bracket that closes an array on one line which holds only plain values
+// with commas between them. Zero for every other array.
+fn plainArrayEnd(data [u8], open u64) u64 {
+    const size = u64.From(len(data))
+    var at = blanksEnd(data, open + 1)
+    if at < size && data[usize.From(at)] == 93 return at + 1
+    while at < size {
+        const end = plainElementEnd(data, at)
+        if end == 0 return 0
+        at = blanksEnd(data, end)
+        if at >= size return 0
+        if data[usize.From(at)] == 93 return at + 1
+        if data[usize.From(at)] != 44 return 0
+        at = blanksEnd(data, at + 1)
+    }
+    0
+}
+
+// The place after the brace that closes an inline table on one line which holds at most eight
+// keys without quotes, each with a plain value. Zero for every other table, and for one where
+// two keys have the same hash, which the long way tells apart.
+fn plainInlineEnd(data [u8], open u64) u64 {
+    const size = u64.From(len(data))
+    var seen [8]u64 = [0, 0, 0, 0, 0, 0, 0, 0]
+    var count usize = 0
+    var at = blanksEnd(data, open + 1)
+    if at < size && data[usize.From(at)] == 125 return at + 1
+    while at < size {
+        const key = bareEnd(data, at)
+        if key == at || count == 8 return 0
+        const hash = hashedPart(data, at, key)
+        var prior usize = 0
+        while prior < count {
+            if seen[prior] == hash return 0
+            prior += 1
+        }
+        seen[count] = hash
+        count += 1
+        at = blanksEnd(data, key)
+        if at >= size || data[usize.From(at)] != 61 return 0
+        const end = plainElementEnd(data, blanksEnd(data, at + 1))
+        if end == 0 return 0
+        at = blanksEnd(data, end)
+        if at >= size return 0
+        if data[usize.From(at)] == 125 return at + 1
+        if data[usize.From(at)] != 44 return 0
+        at = blanksEnd(data, at + 1)
+    }
+    0
+}

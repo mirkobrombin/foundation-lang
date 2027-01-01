@@ -1,0 +1,550 @@
+package std.yaml
+
+import std.array
+import std.format
+import std.math
+import std.text
+
+// A list or map that is being written.
+struct level {
+    map bool
+    indent i32
+    // Counts what it holds: values of a list, keys and values of a map.
+    count usize
+    // Tells whether the last key was put after a question mark.
+    explicit bool
+}
+
+// Writes YAML value by value. Every value goes into the list or map that was
+// started last. A mistake in the order is told by `Finish`.
+struct Writer {
+    out own text.Builder
+    open array.Array<level>
+    // Tells whether a list or map may start on this line.
+    compact bool
+    done bool
+    wrong String
+
+    fn fail(&self, reason String) void {
+        if self.wrong == "" {
+            self.wrong = text.Copy(reason)
+        }
+    }
+
+    // Returns the list or map that is open, or one that stands for the
+    // document.
+    fn top(self) level {
+        if self.open.IsEmpty() {
+            return level { map = false indent = -2 count = 0 explicit = false }
+        }
+        self.open[self.open.Len() - 1]
+    }
+
+    fn count(&self, explicit bool) void {
+        if self.open.IsEmpty() {
+            self.done = true
+            return
+        }
+        const last = self.open.Len() - 1
+        self.open[last].count += 1
+        self.open[last].explicit = explicit
+    }
+
+    // Goes to the line of the next entry.
+    fn line(&self, indent i32) void {
+        if !self.compact {
+            self.out.Add("\n" + repeated(" ", indent))
+        }
+        self.compact = false
+    }
+
+    // Puts what comes before a value: the sign of a list entry, or that of a
+    // value whose key has a sign too.
+    fn before(&self) void {
+        const top = self.top()
+        if self.open.IsEmpty() {
+            if self.done {
+                self.fail("a document holds one value")
+            }
+            return
+        }
+        if !top.map {
+            self.line(top.indent)
+            self.out.Add("-")
+            self.sign()
+            return
+        }
+        if top.count % 2 == 0 {
+            self.fail("a map needs a key first")
+            return
+        }
+        if top.explicit {
+            self.compact = false
+            self.line(top.indent)
+            self.out.Add(":")
+            self.sign()
+        }
+    }
+
+    fn sign(&self) void {
+        self.out.Add(" ")
+        self.compact = true
+    }
+
+    // Puts a word of a value on the line.
+    fn word(&self, written String) void {
+        if !self.compact {
+            self.out.Add(" ")
+        }
+        self.out.Add(written)
+        self.compact = false
+    }
+
+    fn value(&self, written String) void {
+        self.before()
+        self.word(written)
+        self.count(false)
+    }
+
+    fn start(&self, map bool, marks String) void {
+        self.before()
+        if marks != "" {
+            self.word(marks)
+        }
+        const indent = self.top().indent + 2
+        self.count(false)
+        self.open.Push(level {
+            map = map
+            indent = indent
+            count = 0
+            explicit = false
+        })
+    }
+
+    // Starts a map. What follows goes into it up to its `End`.
+    fn StartMap(&self) void {
+        self.start(true, "")
+    }
+
+    // Starts a list. What follows goes into it up to its `End`.
+    fn StartList(&self) void {
+        self.start(false, "")
+    }
+
+    // Ends the list or map that was started last.
+    fn End(&self) void {
+        const level = self.open.Pop() else {
+            self.fail("nothing is open")
+            return
+        }
+        if level.map && level.count % 2 == 1 {
+            self.fail("a key has no value")
+        }
+        if level.count == 0 {
+            self.word("{}" if level.map else "[]")
+        }
+    }
+
+    // Puts a key into a map. Its value comes next.
+    fn Key(&self, name String) void {
+        const top = self.top()
+        if !top.map || top.count % 2 == 1 {
+            self.fail("a key has no place here")
+            return
+        }
+        const written = keyText(name)
+        if text.ByteLen(written) > 1000 {
+            self.explicitKey()
+            self.word(written)
+            return
+        }
+        self.line(top.indent)
+        self.out.Add(written + ":")
+        self.count(false)
+    }
+
+    // Puts the sign after which any value can be a key.
+    fn explicitKey(&self) void {
+        self.line(self.top().indent)
+        self.out.Add("?")
+        self.sign()
+        self.count(true)
+    }
+
+    // Puts a string, in quotes only where it needs them. One of several lines
+    // is written line by line.
+    fn String(&self, value String) void {
+        self.scalar("", value)
+    }
+
+    fn scalar(&self, marks String, value String) void {
+        self.before()
+        if marks != "" {
+            self.word(marks)
+        }
+        self.word(stringText(value, self.top().indent + 2))
+        self.count(false)
+    }
+
+    // Puts an integer.
+    fn Integer(&self, value i64) void {
+        self.value(format.I64(value))
+    }
+
+    // Puts a real number, in the shortest form that reads back the same.
+    fn Float(&self, value f64) void {
+        self.value(floatText(value))
+    }
+
+    // Puts a boolean.
+    fn Bool(&self, value bool) void {
+        self.value(format.Bool(value))
+    }
+
+    // Puts a null.
+    fn Null(&self) void {
+        self.value("null")
+    }
+
+    // Returns the text and leaves the writer empty. The error tells which call
+    // had no place.
+    fn Finish(&self) Result<String, String> {
+        if self.wrong != "" return .Err(text.Copy(self.wrong))
+        if !self.open.IsEmpty() return .Err("a list or map is not ended")
+        if !self.done return .Err("nothing is written")
+        self.out.Add("\n")
+        .Ok(self.out.Take())
+    }
+}
+
+// Makes a writer for one document.
+fn NewWriter() Writer {
+    Writer {
+        out = text.NewBuilder()
+        open = array.New<level>()
+        compact = true
+        done = false
+        wrong = ""
+    }
+}
+
+fn floatText(value f64) String {
+    const bits = math.Bits(value)
+    const magnitude = bits & 0x7FFFFFFFFFFFFFFF
+    if magnitude > 0x7FF0000000000000 return ".nan"
+    if magnitude == 0x7FF0000000000000 {
+        return "-.inf" if bits != magnitude else ".inf"
+    }
+    const written = format.Shortest(value)
+    if text.Contains(written, ".") return written
+    // Older readers take a number without a point for a string.
+    const cut = text.Find(written, "e") else {
+        return written + ".0"
+    }
+    sliceOf(written, 0, cut) + ".0" +
+        sliceOf(written, cut, text.ByteLen(written))
+}
+
+fn keyText(name String) String {
+    if isPlain(name) return text.Copy(name)
+    quoted(name)
+}
+
+fn stringText(value String, indent i32) String {
+    if isPlain(value) return text.Copy(value)
+    if isBlock(value) return blockText(value, indent)
+    quoted(value)
+}
+
+// Reports whether a string can go without quotes, also for readers of older
+// YAML, which take `yes`, dates and times for something else.
+fn isPlain(value String) bool {
+    const size = text.ByteLen(value)
+    if size == 0 return false
+    const first = byteOf(value, 0)
+    // Quotes are left out only before a letter, a slash or an underscore.
+    if !isLetter(first) && first != 47 && first != 95 && first < 128 {
+        return false
+    }
+    const last = byteOf(value, size - 1)
+    if last == 32 || last == 58 || isWord(value) return false
+    if text.Contains(value, ": ") || text.Contains(value, " #") return false
+    !text.Contains(value, "\n") && !needsEscape(value)
+}
+
+fn isLetter(code i32) bool {
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+// Reports whether a word means something else than itself to some reader.
+fn isWord(value String) bool {
+    const size = text.ByteLen(value)
+    if size > 5 return false
+    var lower = " "
+    var at u64 = 0
+    while at < size {
+        const code = byteOf(value, at)
+        if !isLetter(code) return false
+        lower += character(code | 32)
+        at += 1
+    }
+    text.Contains(" null true false yes no on off y n ", lower + " ")
+}
+
+// Reports whether a string holds something that only double quotes can
+// write.
+fn needsEscape(value String) bool {
+    const size = text.ByteLen(value)
+    var at u64 = 0
+    while at < size {
+        if escapeSize(value, at) > 0 && byteOf(value, at) != 10 return true
+        at += 1
+    }
+    false
+}
+
+// Returns how many bytes the character at a place has when it must be
+// escaped, or zero. A quote is not counted.
+fn escapeSize(value String, at u64) u64 {
+    const code = byteOf(value, at)
+    if code < 32 || code == 127 return 1
+    if code < 194 return 0
+    const next = byteOf(value, at + 1)
+    if code == 194 && next < 160 return 2
+    const last = byteOf(value, at + 2)
+    const isSeparator = code == 226 && next == 128 &&
+        (last == 168 || last == 169)
+    const isMark = code == 239 && next == 187 && last == 191
+    const isNone = code == 239 && next == 191 && last > 189
+    if isSeparator || isMark || isNone return 3
+    0
+}
+
+fn quoted(value String) String {
+    const size = text.ByteLen(value)
+    var out = text.NewBuilder()
+    out.Add("\"")
+    var kept u64 = 0
+    var at u64 = 0
+    while at < size {
+        const code = byteOf(value, at)
+        const skipped = escapeSize(value, at)
+        if skipped > 0 {
+            out.Add(sliceOf(value, kept, at) + escapeText(value, at, skipped))
+            at += skipped
+            kept = at
+            continue
+        }
+        if code == 34 || code == 92 {
+            out.Add(sliceOf(value, kept, at) + "\\")
+            kept = at
+        }
+        at += 1
+    }
+    out.Add(sliceOf(value, kept, size) + "\"")
+    out.Take()
+}
+
+fn escapeText(value String, at u64, size u64) String {
+    const code = byteOf(value, at)
+    if code == 10 return "\\n"
+    if code == 9 return "\\t"
+    if code == 13 return "\\r"
+    if size == 1 return "\\x" + hexText(code, 2)
+    const next = byteOf(value, at + 1)
+    if size == 2 return "\\x" + hexText(next, 2)
+    const last = byteOf(value, at + 2)
+    const point = (code - 224) * 4096 + (next - 128) * 64 + last - 128
+    "\\u" + hexText(point, 4)
+}
+
+fn hexText(value i32, digits i32) String {
+    var out = ""
+    var rest = value
+    var left = digits
+    while left > 0 {
+        const digit = rest % 16
+        var code = digit + 48
+        if digit > 9 {
+            code += 7
+        }
+        out = character(code) + out
+        rest = rest / 16
+        left -= 1
+    }
+    out
+}
+
+// Reports whether a string of several lines can be written line by line.
+fn isBlock(value String) bool {
+    const first = byteOf(value, 0)
+    if first <= 32 || needsEscapeInBlock(value) return false
+    text.Contains(value, "\n")
+}
+
+fn needsEscapeInBlock(value String) bool {
+    const size = text.ByteLen(value)
+    var at u64 = 0
+    while at < size {
+        const code = byteOf(value, at)
+        if escapeSize(value, at) > 0 && code != 10 && code != 9 return true
+        at += 1
+    }
+    false
+}
+
+fn blockText(value String, indent i32) String {
+    var size = text.ByteLen(value)
+    var head = "|-"
+    if byteOf(value, size - 1) == 10 {
+        const twice = byteOf(value, size - 2) == 10
+        head = "|+" if twice else "|"
+        // The next line of the document brings the last line end.
+        size -= 1
+    }
+    var out = text.NewBuilder()
+    out.Add(head)
+    const margin = repeated(" ", indent)
+    var start u64 = 0
+    var at u64 = 0
+    while at <= size {
+        if at == size || byteOf(value, at) == 10 {
+            out.Add("\n")
+            if at > start {
+                out.Add(margin + sliceOf(value, start, at))
+            }
+            start = at + 1
+        }
+        at += 1
+    }
+    out.Take()
+}
+
+// Writes a document that was read, and keeps count of what has an anchor.
+struct copying {
+    uses array.Array<u64>
+    // Holds the number of the anchor of each value that has one.
+    done array.Array<u64>
+    anchors u64 = 0
+
+    fn copy(&self, from Document, index usize, &into Writer) void {
+        const node = Node { index = index }
+        if self.done[index] > 0 {
+            into.value("*a" + format.U64(self.done[index]))
+            return
+        }
+        var marks = tagText(from.Tag(node))
+        if self.uses[index] > 1 {
+            self.anchors += 1
+            self.done[index] = self.anchors
+            const anchor = "&a" + format.U64(self.anchors)
+            marks = anchor if marks == "" else anchor + " " + marks
+        }
+        const kind = from.Kind(node)
+        if kind == .Map || kind == .List {
+            self.copyInner(from, node, marks, &into)
+            return
+        }
+        const written = from.Written(node)
+        if kind == .String {
+            into.scalar(marks, written)
+            return
+        }
+        const plain = "null" if written == "" else written
+        into.value(plain if marks == "" else marks + " " + plain)
+    }
+
+    fn copyInner(
+        &self,
+        from Document,
+        node Node,
+        marks String,
+        &into Writer
+    ) void {
+        const map = from.Kind(node) == .Map
+        into.start(map, marks)
+        const count = from.Len(node)
+        var at usize = 0
+        while at < count {
+            if map {
+                self.copyKey(from, keyOf(from.inner(node, at)), &into)
+                self.copy(from, valueOf(from.inner(node, at)), &into)
+            } else {
+                self.copy(from, keyOf(from.inner(node, at)), &into)
+            }
+            at += 1
+        }
+        into.End()
+    }
+
+    fn copyKey(&self, from Document, index usize, &into Writer) void {
+        const node = Node { index = index }
+        const plain = from.Tag(node) == "" && self.uses[index] == 1
+        const kind = from.Kind(node)
+        const written = from.Written(node)
+        if plain && kind == .String {
+            into.Key(written)
+            return
+        }
+        const scalar = kind != .Map && kind != .List
+        if plain && scalar {
+            into.line(into.top().indent)
+            into.out.Add(written + ":")
+            into.count(false)
+            return
+        }
+        into.explicitKey()
+        self.copyAsKey(from, index, &into)
+    }
+
+    // Writes a value after the sign of a key. The key counts already.
+    fn copyAsKey(&self, from Document, index usize, &into Writer) void {
+        var inner = NewWriter()
+        inner.open.Push(level {
+            map = false
+            indent = into.top().indent
+            count = 0
+            explicit = false
+        })
+        self.copy(from, index, &inner)
+        // The writer put the sign of a list entry, which is as wide.
+        const written = inner.out.Take()
+        into.word(sliceOf(written, 2, text.ByteLen(written)))
+    }
+}
+
+fn tagText(tag String) String {
+    if tag == "" return ""
+    const known = "tag:yaml.org,2002:"
+    const size = text.ByteLen(tag)
+    if text.StartsWith(tag, known) {
+        const name = sliceOf(tag, text.ByteLen(known), size)
+        return "!!" + encoded(name)
+    }
+    if byteOf(tag, 0) == 33 return "!" + encoded(sliceOf(tag, 1, size))
+    "!<" + tag + ">"
+}
+
+// Writes the bytes that a tag cannot hold as `%` and two digits.
+fn encoded(name String) String {
+    const size = text.ByteLen(name)
+    var out = ""
+    var kept u64 = 0
+    var at u64 = 0
+    while at < size {
+        const code = byteOf(name, at)
+        if !isTagByte(code) {
+            out += sliceOf(name, kept, at) + "%" + hexText(code, 2)
+            kept = at + 1
+        }
+        at += 1
+    }
+    out + sliceOf(name, kept, size)
+}
+
+fn isTagByte(code i32) bool {
+    if isLetter(code) || code > 127 return true
+    // Digits, the colon, the slash, the point and the minus.
+    if code >= 45 && code <= 58 return true
+    code == 95
+}

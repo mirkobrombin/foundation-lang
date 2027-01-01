@@ -1,0 +1,348 @@
+import std.array
+import std.bytes
+import std.date as dates
+import std.format
+import std.fs
+import std.math
+import std.parse
+import std.text
+import std.toml
+
+fn sliceOf(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else { return "" }
+    part
+}
+
+fn parsed(source String) toml.Document {
+    const document = toml.Parse(source) else reason {
+        panic(reason)
+    }
+    document
+}
+
+fn sample() String {
+    "# Settings\nname = \"old\" # shown\n\n" +
+        "[server]\nport = 80 # default\nlimits = { low = 1, high = 9 }\n" +
+        "\n# Where to look\n[[path]]\nat = \"/a\"\n[[path]]\nat = \"/b\"\n"
+}
+
+fn set(&document toml.Document, path String, written String) void {
+    document.Set(path, written) else reason {
+        panic(path + ": " + reason)
+    }
+}
+
+fn remove(&document toml.Document, path String) bool {
+    const done = document.Remove(path) else reason {
+        panic(path + ": " + reason)
+    }
+    done
+}
+
+fn expectText(document toml.Document, want String) void {
+    const got = document.Text()
+    if got != want {
+        panic("got\n" + got + "\nwant\n" + want)
+    }
+}
+
+test "values change in place and comments stay" {
+    var document = parsed(sample())
+    set(&document, "server.port", "8080")
+    document.SetString("name", "new \"one\"\n") else reason {
+        panic(reason)
+    }
+    set(&document, "path.1.at", "'/c'")
+    set(&document, "server.limits.high", "10")
+    expectText(
+        document,
+        "# Settings\nname = \"new \\\"one\\\"\\n\" # shown\n\n" +
+        "[server]\nport = 8080 # default\n" +
+        "limits = { low = 1, high = 10 }\n\n# Where to look\n" +
+        "[[path]]\nat = \"/a\"\n[[path]]\nat = '/c'\n"
+    )
+    const name = document.String("name") else {
+        panic("name")
+    }
+    expect(name == "new \"one\"\n")
+}
+
+test "new values join their table" {
+    var document = parsed(sample())
+    set(&document, "server.host", "\"::1\"")
+    set(&document, "server.limits.mid", "5")
+    set(&document, "debug", "true")
+    set(&document, "path.0.kind", "1")
+    set(&document, "log.\"a b\".level", "2")
+    expectText(
+        document,
+        "# Settings\nname = \"old\" # shown\ndebug = true\n\n" +
+        "[server]\nport = 80 # default\n" +
+        "limits = { low = 1, high = 9, mid = 5 }\nhost = \"::1\"\n" +
+        "\n# Where to look\n[[path]]\nat = \"/a\"\nkind = 1\n" +
+        "[[path]]\nat = \"/b\"\n\n[log.\"a b\"]\nlevel = 2\n"
+    )
+}
+
+test "a document is made from nothing" {
+    var document = toml.New()
+    set(&document, "title", "\"x\"")
+    set(&document, "a.b", "[1, 2]")
+    set(&document, "a.c", "{}")
+    set(&document, "a.c.d", "1")
+    expectText(
+        document,
+        "title = \"x\"\n\n[a]\nb = [1, 2]\nc = { d = 1 }\n"
+    )
+}
+
+test "values and tables are removed" {
+    var document = parsed(sample())
+    expect(remove(&document, "server.limits.low"))
+    expect(remove(&document, "path.0"))
+    expect(remove(&document, "name") && !remove(&document, "name"))
+    expectText(
+        document,
+        "# Settings\n\n[server]\nport = 80 # default\n" +
+        "limits = { high = 9 }\n\n# Where to look\n" +
+        "[[path]]\nat = \"/b\"\n"
+    )
+    expect(remove(&document, "server"))
+    expectText(
+        document,
+        "# Settings\n\n\n# Where to look\n[[path]]\nat = \"/b\"\n"
+    )
+    var dotted = parsed(
+        "a.b = 1\nc = 2\na.d.e = 3\n[f.g]\n[f.h]\nx = [1, 2, 3]"
+    )
+    expect(remove(&dotted, "a") && remove(&dotted, "f.h.x.2"))
+    expect(remove(&dotted, "f.h.x.0") && remove(&dotted, "f.g"))
+    expectText(dotted, "c = 2\n[f.h]\nx = [2]")
+    set(&dotted, "f.h.y", "1")
+    expectText(dotted, "c = 2\n[f.h]\nx = [2]\ny = 1\n")
+    expect(remove(&dotted, "f"))
+    expectText(dotted, "c = 2\n")
+}
+
+test "a change that would break the document is refused" {
+    var document = parsed(sample())
+    const wrong = ["name", "server", "server.port.deep", "a..b", ""]
+    for path in wrong {
+        match document.Set(path, "]") {
+            Ok: panic("set " + path)
+            Err(reason): expect(reason != "")
+        }
+    }
+    match document.Set("server", "1") {
+        Ok: fail(0)
+        Err(reason): expect(text.Contains(reason, "header"))
+    }
+    expectText(document, sample())
+}
+
+test "errors tell the place" {
+    match toml.Parse("a = 1\nb = \"é\" x\n") {
+        Ok(document): fail(0)
+        Err(reason): expect(
+            reason == "line 2, column 9: expected the end of the line"
+        )
+    }
+    var deep = ""
+    var index = 0
+    while index < 5000 {
+        deep += "["
+        index += 1
+    }
+    match toml.Parse("a = " + deep) {
+        Ok(document): fail(0)
+        Err(reason): expect(text.Contains(reason, "too deeply"))
+    }
+}
+
+fn clockText(clock dates.Clock) String {
+    const stamp = dates.Combine(dates.FromDays(0), clock, 0)
+    const whole = stamp.Text()
+    sliceOf(whole, 11, text.ByteLen(whole) - 1)
+}
+
+fn shownLocal(document toml.Document, node toml.Node) String {
+    const local = document.AsLocal(node) else {
+        return "no date"
+    }
+    const kind = document.Kind(node)
+    if kind == .Date return "date-local " + local.Date.Text()
+    if kind == .Time return "time-local " + clockText(local.Clock)
+    "datetime-local " + local.Date.Text() + "T" + clockText(local.Clock)
+}
+
+fn shownNumber(document toml.Document, node toml.Node) String {
+    match document.AsInteger(node) {
+        Some(value): {
+            return "integer " + format.I64(value)
+        }
+        None: {}
+    }
+    const value = document.AsFloat(node) else {
+        return "no number"
+    }
+    if value != value return "float nan"
+    "float " + format.U64(math.Bits(value))
+}
+
+fn shownScalar(document toml.Document, node toml.Node) String {
+    const kind = document.Kind(node)
+    if kind == .String {
+        const value = document.AsString(node) else {
+            return "no string"
+        }
+        return "string " + format.U64(text.ByteLen(value)) + ":" + value
+    }
+    if kind == .Bool {
+        const value = document.AsBool(node) else {
+            return "no bool"
+        }
+        return "bool " + format.Bool(value)
+    }
+    if kind == .Stamp {
+        const value = document.AsStamp(node) else {
+            return "no stamp"
+        }
+        return "datetime " + value.Text()
+    }
+    if kind == .Integer || kind == .Float return shownNumber(document, node)
+    shownLocal(document, node)
+}
+
+fn shown(document toml.Document, node toml.Node) String {
+    const kind = document.Kind(node)
+    if kind != .Table && kind != .Array return shownScalar(document, node)
+    var parts = array.New<String>()
+    document.Each(node, fn(inner toml.Node) void capture(document, kind, &parts) {
+        if kind == .Array {
+            parts.Push(shown(document, inner))
+            return
+        }
+        parts.Push(document.Key(inner))
+    })
+    if kind == .Array {
+        return "[" + commas(parts) + "]"
+    }
+    array.Sort<String>(&parts, text.Compare)
+    var fields = array.New<String>()
+    for key in parts {
+        const inner = document.Field(node, key) else {
+            panic("no field " + key)
+        }
+        const size = format.U64(text.ByteLen(key))
+        fields.Push(size + ":" + key + "=" + shown(document, inner))
+    }
+    "{" + commas(fields) + "}"
+}
+
+fn commas(parts array.Array<String>) String {
+    var out = ""
+    for part in parts {
+        if out != "" {
+            out += ","
+        }
+        out += part
+    }
+    out
+}
+
+struct counts {
+    valid i32
+    invalid i32
+}
+
+fn number(value String) u64 {
+    const read = parse.U64(value) else {
+        panic("number " + value)
+    }
+    read
+}
+
+fn cut(data bytes.Bytes, start u64, end u64) own bytes.Bytes {
+    const part = data.Slice(start, end) else {
+        panic("suite is cut short")
+    }
+    part
+}
+
+fn lineAt(data bytes.Bytes, start u64) String {
+    var end = start
+    while true {
+        const code = data.At(end) else {
+            panic("suite is cut short")
+        }
+        if code == 10 {
+            break
+        }
+        end += 1
+    }
+    const line = cut(data, start, end).Text() else {
+        panic("name")
+    }
+    line
+}
+
+fn check(name String, source bytes.Bytes, want String) void {
+    const document = source.Text() else {
+        // Text that is not UTF-8 never reaches the package.
+        if want != "" {
+            panic(name + " is not text")
+        }
+        return
+    }
+    match toml.Parse(document) {
+        Ok(read): {
+            const got = shown(read, read.Root())
+            if got != want {
+                panic(name + ": " + got + "\nnot " + want)
+            }
+            expect(read.Text() == document)
+        }
+        Err(reason): {
+            if want != "" {
+                panic(name + ": " + reason)
+            }
+            expect(text.StartsWith(reason, "line "))
+        }
+    }
+}
+
+test "the toml-test suite passes" {
+    const data = fs.ReadBytesSync("toml/suite.bin", 1048576) else {
+        panic("cannot read the suite")
+    }
+    const size = data.Len() else {
+        panic("length")
+    }
+    var at u64 = 0
+    var seen = counts { valid = 0 invalid = 0 }
+    while at < size {
+        const line = lineAt(data, at)
+        at += text.ByteLen(line) + 1
+        const first = text.Find(line, " ") else {
+            panic("line")
+        }
+        const sizes = sliceOf(line, first + 1, text.ByteLen(line))
+        const second = text.Find(sizes, " ") else {
+            panic("line")
+        }
+        const middle = at + number(sliceOf(sizes, 0, second))
+        const end = middle +
+            number(sliceOf(sizes, second + 1, text.ByteLen(sizes)))
+        const want = cut(data, middle, end).Text() else {
+            panic("want")
+        }
+        check(sliceOf(line, 0, first), cut(data, at, middle), want)
+        if want == "" {
+            seen.invalid += 1
+        } else {
+            seen.valid += 1
+        }
+        at = end
+    }
+    expect(seen.valid > 200 && seen.invalid > 400)
+}

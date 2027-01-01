@@ -1,0 +1,373 @@
+package std.cli
+
+import std.array
+import std.text
+
+// Names a shell.
+enum Shell {
+    // The Bourne-again shell.
+    Bash
+    // The Z shell.
+    Zsh
+    // The friendly interactive shell.
+    Fish
+}
+
+// What a command offers after its name.
+struct offer {
+    path String
+    command Command
+    flags array.Array<Flag>
+}
+
+// Lists a command and all inside it, with the options each takes.
+fn offersOf(
+    command Command,
+    path String,
+    outer array.Array<Flag>,
+    &into array.Array<offer>
+) void {
+    var flags = array.New<Flag>()
+    // The innermost of two options with one name counts.
+    for flag in command.flags {
+        const copy = copyFlag(flag)
+        flags.Push($copy)
+    }
+    for flag in outer {
+        var hidden = false
+        for inner in command.flags {
+                hidden = hidden || text.Equal(inner.Name, flag.Name)
+            }
+        if !hidden {
+            const copy = copyFlag(flag)
+            flags.Push($copy)
+        }
+    }
+    for inner in command.commands {
+            const place = text.Copy(path) + "/" + inner.name
+            offersOf(inner, place, flags, &into)
+        }
+    const mine = offer {
+        path = text.Copy(path)
+        command = copyCommand(command)
+        flags = flags
+    }
+    into.Push($mine)
+}
+
+methods Command {
+    // Writes the script that completes the words of this program in a shell:
+    // commands, options, allowed values and files. Programs print it from a
+    // command of their own, such as `tool completion bash`.
+    fn Completion(self, shell Shell) String {
+        var offers = array.New<offer>()
+        offersOf(self, "", array.New<Flag>(), &offers)
+        match shell {
+            Bash: bashScript(self.name, offers)
+            Zsh: zshScript(self.name, offers)
+            Fish: fishScript(self.name, offers)
+        }
+    }
+}
+
+// Quotes a text for every shell.
+fn quote(value String) String {
+    const size = text.ByteLen(value)
+    var out = "'"
+    var start u64 = 0
+    var at u64 = 0
+    while at < size {
+        const code = byteOf(value, at)
+        if code == 39 || code == 92 {
+            // Fish reads a backslash inside quotes, so both stand outside.
+            out += sliceOf(value, start, at) + "'\\" +
+                sliceOf(value, at, at + 1) + "'"
+            start = at + 1
+        }
+        at += 1
+    }
+    out + after(value, start) + "'"
+}
+
+fn functionName(program String) String {
+    var out = "_"
+    var at u64 = 0
+    while at < text.ByteLen(program) {
+        const code = byteOf(program, at)
+        const digit = code >= 48 && code <= 57
+        const letter = (code | 32) >= 97 && (code | 32) <= 122
+        if digit || letter {
+            out += sliceOf(program, at, at + 1)
+        } else {
+            out += "_"
+        }
+        at += 1
+    }
+    out + "_complete"
+}
+
+// Returns how an option is written, as the patterns of a shell.
+fn flagWords(flag Flag, between String) String {
+    var out = quote("--" + flag.Name)
+    if flag.Short != "" {
+        out += between + quote("-" + flag.Short)
+    }
+    out
+}
+
+// Writes the lines that find the command the words lead to, in shells that
+// have the `case` of the Bourne shell. The word is in `word`.
+fn pathCases(offers array.Array<offer>) String {
+    var out = ""
+    for offer in offers {
+        for flag in offer.flags {
+                if flag.Kind != .Switch {
+                    const long = offer.path + " --" + flag.Name
+                    out += "            " + quote(long)
+                    if flag.Short != "" {
+                        out += " | " + quote(offer.path + " -" + flag.Short)
+                    }
+                    out += ") skip=1 ;;\n"
+                }
+            }
+        for inner in offer.command.commands {
+                out += "            " + quote(offer.path + " " + inner.name) +
+                    ") path=" + quote(offer.path + "/" + inner.name) + " ;;\n"
+            }
+    }
+    out
+}
+
+fn joinedChoices(choices String) String {
+    var out = ""
+    const parts = choicesOf(choices)
+    for index in 0..parts.Len() {
+ 
+            if index > 0 {
+                out += " "
+            }
+            out += quote(parts[index])
+        }
+    out
+}
+
+// Returns the values that the arguments of a command allow.
+fn argumentChoices(command Command) String {
+    var out = ""
+    for argument in command.arguments {
+            if argument.Choices == "" continue
+            if out != "" {
+                out += ","
+            }
+            out += argument.Choices
+        }
+    out
+}
+
+fn bashScript(program String, offers array.Array<offer>) String {
+    const name = functionName(program)
+    var values = ""
+    var words = ""
+    for offer in offers {
+            for flag in offer.flags {
+                    if flag.Choices == "" continue
+                    values += "        " + quote(offer.path + " --" + flag.Name)
+                    if flag.Short != "" {
+                        values += " | " + quote(offer.path + " -" + flag.Short)
+                    }
+                    values += ") words=(" + joinedChoices(flag.Choices) +
+                        ") ;;\n"
+                }
+            words += "        " + quote(offer.path) + ") words=("
+            for inner in offer.command.commands {
+                    words += quote(inner.name) + " "
+                }
+            words += joinedChoices(argumentChoices(offer.command)) + ")"
+            words += " options=("
+            for flag in offer.flags {
+                    words += flagWords(flag, " ") + " "
+                }
+            words += "'--help') ;;\n"
+        }
+    name + "() {\n" +
+        "    local path='' skip=0 value=0 at word\n" +
+        "    local current=\"${COMP_WORDS[COMP_CWORD]}\"\n" +
+        "    local -a words=() options=()\n" +
+        "    for ((at = 1; at < COMP_CWORD; at++)); do\n" +
+        "        word=\"${COMP_WORDS[at]}\"\n" +
+        "        # The line is also cut at an equals sign.\n" +
+        "        [[ $word == '=' ]] && continue\n" +
+        "        if ((skip)); then skip=0; continue; fi\n" +
+        "        case \"$path $word\" in\n" + pathCases(offers) +
+        "        esac\n" +
+        "    done\n" +
+        "    [[ $current == '=' ]] && current=''\n" +
+        "    word=\"${COMP_WORDS[COMP_CWORD - 1]}\"\n" +
+        "    [[ $word == '=' ]] && word=\"${COMP_WORDS[COMP_CWORD - 2]}\"\n" +
+        "    value=$skip\n" +
+        "    case \"$path\" in\n" + words +
+        "    esac\n" +
+        "    if ((value)); then\n" +
+        "        words=() options=()\n" +
+        "        case \"$path $word\" in\n" + values +
+        "            *) ;;\n" +
+        "        esac\n" +
+        "    fi\n" +
+        "    [[ $current == -* ]] && words=(\"${options[@]}\")\n" +
+        "    COMPREPLY=()\n" +
+        "    for word in \"${words[@]}\"; do\n" +
+        "        [[ $word == \"$current\"* ]] && COMPREPLY+=(\"$word\")\n" +
+        "    done\n" +
+        "}\n" +
+        "complete -o default -F " + name + " " + quote(program) + "\n"
+}
+
+// Writes a pair of a word and what it means, as `_describe` reads it.
+fn described(word String, about String) String {
+    var plain = ""
+    var at u64 = 0
+    var start u64 = 0
+    while at < text.ByteLen(word) {
+        if byteOf(word, at) == 58 {
+            plain += sliceOf(word, start, at) + "\\:"
+            start = at + 1
+        }
+        at += 1
+    }
+    quote(plain + after(word, start) + ":" + about)
+}
+
+fn zshScript(program String, offers array.Array<offer>) String {
+    const name = functionName(program)
+    var values = ""
+    var words = ""
+    for offer in offers {
+            words += "        " + quote(offer.path) + ")\n            offered=("
+            for inner in offer.command.commands {
+                    words += described(inner.name, inner.about) + " "
+                }
+            words += joinedChoices(argumentChoices(offer.command)) + ")\n"
+            words += "            options=("
+            for flag in offer.flags {
+                    words += described("--" + flag.Name, flag.Help) + " "
+                    if flag.Short != "" {
+                        words += described("-" + flag.Short, flag.Help) + " "
+                    }
+                    if flag.Choices == "" continue
+                    values += "            " +
+                        quote(offer.path + " --" + flag.Name)
+                    if flag.Short != "" {
+                        values += " | " + quote(offer.path + " -" + flag.Short)
+                    }
+                    values += ") offered=(" + joinedChoices(flag.Choices) +
+                        ") ;;\n"
+                }
+            words += "'--help:Show this help')\n            ;;\n"
+        }
+    "#compdef " + program + "\n" + name + "() {\n" +
+        "    local path_='' skip=0 at word\n" +
+        "    local -a offered options\n" +
+        "    for ((at = 2; at < CURRENT; at++)); do\n" +
+        "        word=\"${words[at]}\"\n" +
+        "        if ((skip)); then skip=0; continue; fi\n" +
+        "        case \"$path_ $word\" in\n" +
+        zshPaths(pathCases(offers)) +
+        "        esac\n" +
+        "    done\n" +
+        "    case \"$path_\" in\n" + words +
+        "    esac\n" +
+        "    if ((skip)); then\n" +
+        "        offered=()\n" +
+        "        case \"$path_ $word\" in\n" + values +
+        "        esac\n" +
+        "        ((${#offered})) && compadd -a offered || _files\n" +
+        "        return\n" +
+        "    fi\n" +
+        "    if [[ ${words[CURRENT]} == -* ]]; then\n" +
+        "        _describe 'option' options\n" +
+        "        return\n" +
+        "    fi\n" +
+        "    ((${#offered})) && _describe 'command' offered || _files\n" +
+        "}\n" +
+        "if [[ ${funcstack[1]} == _* ]]; then " + name +
+        " \"$@\"; else compdef " + name + " " + quote(program) + "; fi\n"
+}
+
+// `path` is the search path of the Z shell, so the place has another name.
+fn zshPaths(cases String) String {
+    var out = ""
+    var rest = text.Copy(cases)
+    while true {
+        const cut = text.Find(rest, ") path=") else {
+            return out + rest
+        }
+        out += sliceOf(rest, 0, cut) + ") path_="
+        rest = after(rest, cut + 7)
+    }
+    out
+}
+
+fn fishScript(program String, offers array.Array<offer>) String {
+    const name = functionName(program)
+    var cases = ""
+    var lines = ""
+    for offer in offers {
+            const start = "complete -c " + quote(program) + " -n " +
+                quote("test (" + name + ") = " + quote("at" + offer.path))
+            for flag in offer.flags {
+                    lines += start + fishFlag(flag)
+                    if flag.Kind != .Switch {
+                        cases += "            case " +
+                            quote(offer.path + " --" + flag.Name)
+                        if flag.Short != "" {
+                            cases += " " + quote(offer.path + " -" + flag.Short)
+                        }
+                        cases += "\n                set skip 1\n"
+                    }
+                }
+            for inner in offer.command.commands {
+                    cases += "            case " +
+                        quote(offer.path + " " + inner.name) +
+                        "\n                set place " +
+                        quote(offer.path + "/" + inner.name) + "\n"
+                    lines += start + " -f -a " + quote(inner.name) + " -d " +
+                        quote(inner.about) + "\n"
+                }
+            const choicesLeft = choicesOf(argumentChoices(offer.command))
+    for choice in choicesLeft {
+                    lines += start + " -f -a " + quote(choice) + "\n"
+                }
+            lines += start + " -l help -d 'Show this help'\n"
+        }
+    "function " + name + "\n" +
+        "    set -l place ''\n" +
+        "    set -l skip 0\n" +
+        "    for word in (commandline -opc)[2..-1]\n" +
+        "        if test $skip = 1\n" +
+        "            set skip 0\n" +
+        "            continue\n" +
+        "        end\n" +
+        "        switch \"$place $word\"\n" + cases +
+        "        end\n" +
+        "    end\n" +
+        "    echo \"at$place\"\n" +
+        "end\n" + lines
+}
+
+fn fishFlag(flag Flag) String {
+    var out = " -l " + quote(flag.Name)
+    if flag.Short != "" {
+        out += " -s " + quote(flag.Short)
+    }
+    if flag.Kind != .Switch {
+        out += " -r"
+    }
+    if flag.Choices != "" {
+        // Fish cuts the list at blanks once more.
+        out += " -f -a " + quote(joinedChoices(flag.Choices))
+    }
+    if flag.Help != "" {
+        out += " -d " + quote(flag.Help)
+    }
+    out + "\n"
+}

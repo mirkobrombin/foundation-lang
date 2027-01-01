@@ -1,0 +1,983 @@
+package std.yaml
+
+import std.array as rows
+import std.bits
+import std.format
+import std.map
+import std.simd
+import std.text
+
+// What the reader finds, in the order of the document.
+enum mark {
+    MapStart
+    MapEnd
+    ListStart
+    ListEnd
+    Scalar
+    Alias
+    DocumentStart
+    DocumentEnd
+}
+
+struct event {
+    mark mark
+    // Holds how a scalar is written, by its first byte or a colon. For the
+    // others 1 stands for brackets, or for a document mark that is written.
+    style i32
+    // Holds the part of the source that the value is, from its first byte to the one after
+    // its last.
+    from u64
+    to u64
+    // Hold one more than the place of a text among the extras of the reader: the value when
+    // the source does not hold it as it reads, the anchor and the tag. Zero means none.
+    kept usize
+    anchor usize
+    tag usize
+    at u64
+}
+
+fn sameEvent(value event) event {
+    value
+}
+
+// The text that an event names among the extras, empty when it names none.
+fn extraOf(extras rows.Array<String>, name usize) String {
+    if name == 0 return ""
+    text.Copy(extras[name - 1])
+}
+
+fn eventValue(source String, extras rows.Array<String>, event event) String {
+    if event.kept != 0 return text.Copy(extras[event.kept - 1])
+    if event.to == event.from return ""
+    sliceOf(source, event.from, event.to)
+}
+
+// An anchor and a tag that wait for their value.
+struct marks {
+    anchor String
+    tag String
+
+    fn any(self) bool {
+        self.anchor != "" || self.tag != ""
+    }
+
+    fn copy(self) marks {
+        marks { anchor = text.Copy(self.anchor) tag = text.Copy(self.tag) }
+    }
+}
+
+fn noMarks() marks {
+    marks { anchor = "" tag = "" }
+}
+
+struct reader {
+    source String
+    size u64
+    at u64
+    lineStart u64
+    wrong String
+    // Tells whether a tab came between the last sign or line and here.
+    tabbed bool
+    depth i32
+    events rows.Array<event>
+    // The texts of events that are not parts of the source.
+    extras rows.Array<String>
+    handles map.Map<String, String>
+    // Holds the place of the first word of a line that `another` went to, which is the same for
+    // every list and map that ends before that line.
+    landed u64
+    // Tells whether values are made while the text is read. When not, all events are kept.
+    composing bool
+    work composer
+    documents rows.Array<Document>
+    // Holds the first error of a value, which counts only when the text itself has none.
+    misfit String
+
+    // Makes the values of the events that wait. They must be final: no mark and no start of a
+    // map can come before them any more.
+    fn settle(&self) void {
+        var index usize = 0
+        while index < self.events.Len() && self.misfit == "" {
+            const event = self.events[index]
+            self.work.take(self.source, self.extras, event)
+            self.checkValue(event.at)
+            index += 1
+        }
+        self.events.Truncate(0)
+        self.extras.Truncate(0)
+    }
+
+    // Keeps the error of the value that was just made, if it has one.
+    fn checkValue(&self, at u64) void {
+        if self.work.wrong != "" && self.misfit == "" {
+            self.misfit = place(self.source, at) + ": " + self.work.wrong
+        }
+    }
+
+    // Tells whether the next value may be made at once, after those that wait.
+    fn direct(&self) bool {
+        if !self.composing return false
+        if self.events.Len() > 0 { self.settle() }
+        self.misfit == ""
+    }
+
+    // Keeps a text for an event and names it, with zero for an empty one.
+    fn keep(&self, value String) usize {
+        if value == "" return 0
+        self.extras.Push(text.Copy(value))
+        self.extras.Len()
+    }
+
+    fn keepOwned(&self, $value String) usize {
+        if value == "" return 0
+        self.extras.Push($value)
+        self.extras.Len()
+    }
+
+    // Returns the value of an event.
+    fn valueOf(self, event event) String {
+        eventValue(self.source, self.extras, event)
+    }
+
+    fn anchorOf(self, event event) String {
+        extraOf(self.extras, event.anchor)
+    }
+
+    fn tagOf(self, event event) String {
+        extraOf(self.extras, event.tag)
+    }
+
+    fn ahead(self, by u64) i32 {
+        const code = text.ByteAt(self.source, self.at + by) else {
+            return -1
+        }
+        const byte = i32.From(code) else {
+            return -1
+        }
+        byte
+    }
+
+    fn peek(self) i32 {
+        self.ahead(0)
+    }
+
+    fn part(self, start u64, end u64) String {
+        const found = text.Slice(self.source, start, end) else {
+            return ""
+        }
+        found
+    }
+
+    fn follows(self, part String) bool {
+        const end = self.at + text.ByteLen(part)
+        end <= self.size && self.part(self.at, end) == part
+    }
+
+    fn ok(self) bool {
+        self.wrong == ""
+    }
+
+    fn fail(&self, reason String) void {
+        if self.wrong != "" return
+        self.wrong = place(self.source, self.at) + ": " + reason
+    }
+
+    fn column(self) i64 {
+        const column = i64.From(self.at - self.lineStart) else {
+            return 0
+        }
+        column
+    }
+
+    // Counts the spaces the line starts with.
+    fn indent(self) i64 {
+        const count = i64.From(spacesFrom(self.source, self.lineStart, self.at)) else {
+            return 0
+        }
+        count
+    }
+
+    // Reports whether only spaces come before this place on its line.
+    fn atIndent(self) bool {
+        self.indent() == self.column()
+    }
+
+    // Reports whether a sign stands alone, so that it has a meaning.
+    fn isSign(self, code i32) bool {
+        self.peek() == code && isGap(self.ahead(1))
+    }
+
+    fn newline(&self) void {
+        if self.peek() == 13 && self.ahead(1) == 10 {
+            self.at += 1
+        }
+        self.at += 1
+        self.lineStart = self.at
+    }
+
+    // Reports whether a line with `---` or `...` comes here.
+    fn atMark(self) bool {
+        if self.at != self.lineStart return false
+        const code = self.peek()
+        if code != 45 && code != 46 return false
+        if self.ahead(1) != code || self.ahead(2) != code return false
+        isGap(self.ahead(3))
+    }
+
+    fn ended(self) bool {
+        self.at >= self.size || self.atMark()
+    }
+
+    fn blanks(&self) void {
+        const end = blanksEnd(self.source, self.at)
+        if end > self.at && hasTab(self.source, self.at, end) {
+            self.tabbed = true
+        }
+        self.at = end
+    }
+
+    // Reports whether a comment starts here: it needs a gap before it.
+    fn atComment(self) bool {
+        if self.peek() != 35 return false
+        if self.at == self.lineStart return true
+        const before = text.ByteAt(self.source, self.at - 1) else {
+            return false
+        }
+        before == 32 || before == 9
+    }
+
+    // Goes to the next thing that is neither blank nor a comment. Tells
+    // whether that is on another line.
+    fn skip(&self) bool {
+        var crossed = false
+        self.tabbed = false
+        while self.at < self.size {
+            self.blanks()
+            if self.atComment() {
+                self.at = breakFrom(self.source, self.at)
+            }
+            if !isBreak(self.peek()) return crossed
+            self.newline()
+            self.tabbed = false
+            crossed = true
+            if self.atMark() return true
+        }
+        crossed
+    }
+
+    fn add(&self, mark mark, style i32, marks marks, $value String) void {
+        const kept = self.keepOwned($value)
+        const anchor = self.keep(marks.anchor)
+        const tag = self.keep(marks.tag)
+        self.events.Push(event {
+            mark = mark style = style from = 0 to = 0 kept = kept anchor = anchor tag = tag
+            at = self.at
+        })
+    }
+
+    // Adds a plain scalar without anchor or tag whose value is a part of the source.
+    fn addPlain(&self, from u64, to u64) void {
+        if self.direct() && self.work.plain(self.source, from, to) {
+            self.checkValue(self.at)
+            return
+        }
+        self.events.Push(event {
+            mark = .Scalar style = 58 from = from to = to kept = 0 anchor = 0 tag = 0 at = self.at
+        })
+    }
+
+    // Adds a scalar without anchor or tag whose value is a part of the source, with the way it
+    // is written.
+    fn addSimple(&self, style i32, from u64, to u64) void {
+        if self.direct() {
+            if style != 58 {
+                self.work.quoted(self.source, from, to)
+                self.checkValue(self.at)
+                return
+            }
+            if self.work.plain(self.source, from, to) {
+                self.checkValue(self.at)
+                return
+            }
+        }
+        self.events.Push(event {
+            mark = .Scalar style = style from = from to = to kept = 0 anchor = 0 tag = 0
+            at = self.at
+        })
+    }
+
+    // Adds a scalar whose value is a part of the source.
+    fn addPart(&self, style i32, marks marks, from u64, to u64) void {
+        const anchor = self.keep(marks.anchor)
+        const tag = self.keep(marks.tag)
+        self.events.Push(event {
+            mark = .Scalar style = style from = from to = to kept = 0 anchor = anchor tag = tag
+            at = self.at
+        })
+    }
+
+    fn addEmpty(&self, marks marks) void {
+        self.add(.Scalar, 58, marks, "")
+    }
+
+    // Puts the start of a map before a key that was read already.
+    fn openBefore(&self, index usize, style i32, marks marks) void {
+        const anchor = self.keep(marks.anchor)
+        const tag = self.keep(marks.tag)
+        self.events.Insert(index, event {
+            mark = .MapStart style = style from = 0 to = 0 kept = 0 anchor = anchor tag = tag
+            at = self.at
+        })
+    }
+
+    // Reads an anchor and a tag, in any order, with the blanks after them.
+    fn marks(&self) marks {
+        var out = noMarks()
+        while self.ok() {
+            const code = self.peek()
+            if code == 38 && out.anchor == "" {
+                self.at += 1
+                out.anchor = self.name()
+            } else {
+                if code != 33 || out.tag != "" return out
+                out.tag = self.tag()
+            }
+            if !isGap(self.peek()) && !isFlowSign(self.peek()) {
+                self.fail("expected a blank")
+            }
+            self.blanks()
+        }
+        out
+    }
+
+    // Reads the name of an anchor.
+    fn name(&self) String {
+        const start = self.at
+        while !isGap(self.peek()) && !isFlowSign(self.peek()) {
+            self.at += 1
+        }
+        if self.at == start {
+            self.fail("expected a name")
+        }
+        self.part(start, self.at)
+    }
+
+    fn tag(&self) String {
+        self.at += 1
+        const start = self.at
+        if self.peek() == 60 {
+            while self.peek() != 62 && !isGap(self.peek()) {
+                self.at += 1
+            }
+            if self.peek() != 62 {
+                self.fail("tag is not closed")
+                return ""
+            }
+            self.at += 1
+            return self.part(start + 1, self.at - 1)
+        }
+        var handle = "!"
+        var from = start
+        while !isGap(self.peek()) && !isFlowSign(self.peek()) {
+            self.at += 1
+            if self.byteBefore() == 33 {
+                handle = self.part(start - 1, self.at)
+                from = self.at
+            }
+        }
+        const rest = self.part(from, self.at)
+        if rest == "" && handle == "!" return "!"
+        const prefix = self.prefixOf(handle)
+        if rest == "" {
+            self.fail("tag has no name")
+        }
+        prefix + self.decoded(rest)
+    }
+
+    fn byteBefore(self) u64 {
+        const code = text.ByteAt(self.source, self.at - 1) else {
+            return 0
+        }
+        code
+    }
+
+    fn prefixOf(&self, handle String) String {
+        match self.handles.Get(handle, text.Copy) {
+            Some(prefix): {
+                return prefix
+            }
+            None: {}
+        }
+        if handle == "!" return "!"
+        if handle == "!!" return "tag:yaml.org,2002:"
+        self.fail("tag handle " + handle + " is not declared")
+        ""
+    }
+
+    // Reads the bytes a tag writes as `%` and two digits.
+    fn decoded(&self, value String) String {
+        const size = text.ByteLen(value)
+        var out = ""
+        var kept u64 = 0
+        var at u64 = 0
+        while at < size {
+            if byteOf(value, at) == 37 {
+                const high = digitOf(byteOf(value, at + 1))
+                const low = digitOf(byteOf(value, at + 2))
+                if high > 7 || low == 16 {
+                    self.fail("bad escape in a tag")
+                    return ""
+                }
+                out += sliceOf(value, kept, at) + character(high * 16 + low)
+                at += 2
+                kept = at + 1
+            }
+            at += 1
+        }
+        out + sliceOf(value, kept, size)
+    }
+}
+
+fn byteOf(value String, at u64) i32 {
+    const code = text.ByteAt(value, at) else {
+        return -1
+    }
+    const byte = i32.From(code) else {
+        return -1
+    }
+    byte
+}
+
+fn sliceOf(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else {
+        return ""
+    }
+    part
+}
+
+fn character(code i32) String {
+    const wide = u64.From(code) else {
+        return ""
+    }
+    var builder = text.NewBuilder()
+    const written = builder.WriteCodePoint(wide) else {
+        return ""
+    }
+    if !written return ""
+    const out = builder.Finish() else {
+        return ""
+    }
+    out
+}
+
+fn repeated(part String, count i32) String {
+    var out = ""
+    var left = count
+    while left > 0 {
+        out += part
+        left -= 1
+    }
+    out
+}
+
+fn place(source String, at u64) String {
+    var line = 1
+    var column = 1
+    var index u64 = 0
+    while index < at {
+        const code = byteOf(source, index)
+        // Bytes that go on with a character do not count.
+        if code < 128 || code > 191 {
+            column += 1
+        }
+        if code == 10 {
+            line += 1
+            column = 1
+        }
+        index += 1
+    }
+    "line " + format.I32(line) + ", column " + format.I32(column)
+}
+
+fn isBreak(code i32) bool
+{
+    if code == 10 || code == 13 return true
+    false
+}
+
+// Reports whether a byte is blank, ends a line or ends the document.
+fn isGap(code i32) bool
+{
+    if code == 32 || code == 9 || code == -1 return true
+    isBreak(code)
+}
+
+// Reports whether a byte has a meaning inside brackets.
+fn isFlowSign(code i32) bool
+{
+    if code == 44 || code == 91 || code == 93 return true
+    if code == 123 || code == 125 return true
+    false
+}
+
+// Returns the value of a hexadecimal digit, or 16.
+fn digitOf(code i32) i32
+{
+    if code >= 48 && code <= 57 return code - 48
+    if code >= 65 && code <= 70 return code - 55
+    if code >= 97 && code <= 102 return code - 87
+    16
+}
+
+// Counts the spaces from a place on, up to another one.
+fn spacesFrom(data [u8], from u64, to u64) u64 {
+    var at = from
+    while at < to && at < u64.From(len(data)) {
+        if data[usize.From(at)] != 32 { break }
+        at += 1
+    }
+    at - from
+}
+
+// The first place from a position on that is neither a space nor a tab.
+fn blanksEnd(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    while at < size {
+        const code = data[usize.From(at)]
+        if code != 32 && code != 9 { break }
+        at += 1
+    }
+    at
+}
+
+fn hasTab(data [u8], from u64, to u64) bool {
+    var at = from
+    while at < to {
+        if data[usize.From(at)] == 9 return true
+        at += 1
+    }
+    false
+}
+
+// The end of the line from a place on.
+fn breakFrom(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    while at < size {
+        const code = data[usize.From(at)]
+        if code == 10 || code == 13 { break }
+        at += 1
+    }
+    at
+}
+
+// A plain key with a simple value on one line.
+struct pair {
+    // Holds where the text of the value ends, or zero when the entry needs the long way.
+    end u64
+    colon u64
+    start u64
+    // Tells how the value is written: 58 for plain, or the byte of its quote.
+    style i32
+    // Holds the place after the value, which is after the quote of a quoted one.
+    after u64
+    // Hold where the next line starts and its spaces, when it can be a further entry. Zero when
+    // that was not looked at.
+    next u64
+    spaces u64
+}
+
+fn wordByte(code u8) bool {
+    (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57) ||
+        code == 95
+}
+
+// The place of the first blank, line end or colon from a place on.
+fn nameEnd(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    const blank = Vector<u8, 16>.Splat(32)
+    const colon = Vector<u8, 16>.Splat(58)
+    var at = from
+    while at + 16 <= size {
+        const block = Vector<u8, 16>.Read(data, usize.From(at))
+        const other = block.LessEqual(blank).Or(block.Equal(colon)).First()
+        if other < 16 return at + u64.From(other)
+        at += 16
+    }
+    while at < size {
+        const code = data[usize.From(at)]
+        if code <= 32 || code == 58 return at
+        at += 1
+    }
+    at
+}
+
+fn letterByte(code u8) bool { (code | 32) >= 97 && (code | 32) <= 122 }
+
+// Where the colon stands that ends a key of letters, digits, `_`, `.` and `-`, when a space or
+// the end of the line follows it. Zero for every other key.
+fn plainKey(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    if from >= size || !wordByte(data[usize.From(from)]) return 0
+    const at = keyBytesEnd(data, from + 1)
+    if at + 1 >= size || data[usize.From(at)] != 58 return 0
+    const next = data[usize.From(at + 1)]
+    if next != 32 && next != 10 return 0
+    at
+}
+
+// The place behind the letters, digits, lines, points and dashes from a place on.
+fn keyBytesEnd(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    const small = Vector<u8, 16>.Splat(32)
+    const none = Vector<i8, 16>.Splat(0)
+    var at = from
+    while at < size {
+        if at + 16 <= size {
+            const block = Vector<u8, 16>.Read(data, usize.From(at))
+            const letters = block.Or(small).Subtract(Vector<u8, 16>.Splat(97))
+                .LessEqual(Vector<u8, 16>.Splat(25))
+            const digits = block.Subtract(Vector<u8, 16>.Splat(48))
+                .LessEqual(Vector<u8, 16>.Splat(9))
+            const marks = block.Subtract(Vector<u8, 16>.Splat(45))
+                .LessEqual(Vector<u8, 16>.Splat(1))
+            const line = block.Equal(Vector<u8, 16>.Splat(95))
+            const other = letters.Or(digits).Or(marks.Or(line)).Equal(none).First()
+            if other < 16 return at + u64.From(other)
+            at += 16
+            continue
+        }
+        const code = data[usize.From(at)]
+        if !wordByte(code) && code != 46 && code != 45 return at
+        at += 1
+    }
+    at
+}
+
+// Finds a plain scalar after a colon and spaces that ends its line and does not go on in the
+// next one: the next line is there, is not blank or a comment, and is no further in than the
+// key.
+fn plainAfter(data [u8], colon u64, lineStart u64, column u64) pair {
+    const none = pair { end = 0 colon = 0 start = 0 style = 0 after = 0 next = 0 spaces = 0 }
+    const size = u64.From(len(data))
+    var at = colon
+    if at + 1 >= size || data[usize.From(at)] != 58 || data[usize.From(at + 1)] != 32 return none
+    at += 1
+    while at < size && data[usize.From(at)] == 32 {
+        at += 1
+    }
+    if at >= size return none
+    const start = at
+    const first = data[usize.From(at)]
+    if first == 34 || first == 39 {
+        // A quoted scalar on one line without escapes is the text between its quotes.
+        at += 1
+        at = quotedStop(data, at, first)
+        if at >= size || data[usize.From(at)] != first return none
+        const closing = at
+        at += 1
+        // Two single quotes stand for one, which the long way reads.
+        if first == 39 && at < size && data[usize.From(at)] == 39 return none
+        while at < size && data[usize.From(at)] == 32 {
+            at += 1
+        }
+        if at >= size || data[usize.From(at)] != 10 return none
+        const style = i32.From(first)
+        const next = at + 1
+        const spaces = spacesFrom(data, next, size)
+        return pair {
+            end = closing colon = colon start = start + 1 style = style after = closing + 1
+            next = next spaces = spaces
+        }
+    }
+    var plain = wordByte(first) || first == 47 || first == 46 || first == 126
+    if first == 45 && at + 1 < size {
+        const next = data[usize.From(at + 1)]
+        plain = next >= 48 && next <= 57
+    }
+    if !plain return none
+    const end = plainLineEnd(data, start, lineStart, false)
+    at = end
+    while at < size && data[usize.From(at)] == 32 {
+        at += 1
+    }
+    if at >= size || data[usize.From(at)] != 10 return none
+    at += 1
+    const next = at
+    if at >= size {
+        return pair {
+            end = end colon = colon start = start style = 58 after = end next = 0 spaces = 0
+        }
+    }
+    var spaces u64 = 0
+    while at < size && data[usize.From(at)] == 32 {
+        at += 1
+        spaces += 1
+    }
+    if at >= size || spaces > column return none
+    const code = data[usize.From(at)]
+    if code == 10 || code == 13 || code == 9 || code == 35 return none
+    pair {
+        end = end colon = colon start = start style = 58 after = end next = next spaces = spaces
+    }
+}
+
+// Whether a letter, a digit or `_` stands at a place.
+fn wordAt(data [u8], at u64) bool {
+    at < u64.From(len(data)) && wordByte(data[usize.From(at)])
+}
+
+// The first place from a position on that holds the quote, a backslash or an end of a line.
+// In single quotes a backslash has no meaning, and the search goes on after it.
+fn quotedStop(data [u8], from u64, quote u8) u64 {
+    const size = u64.From(len(data))
+    const closing = Vector<u8, 16>.Splat(quote)
+    const slash = Vector<u8, 16>.Splat(92)
+    const control = Vector<u8, 16>.Splat(13)
+    var at = from
+    while at + 16 <= size {
+        const block = Vector<u8, 16>.Read(data, usize.From(at))
+        var first = block.Equal(closing).First()
+        const escaped = block.Equal(slash).First()
+        if escaped < first { first = escaped }
+        const low = block.LessEqual(control).First()
+        if low < first { first = low }
+        if first < 16 {
+            at += u64.From(first)
+            break
+        }
+        at += 16
+    }
+    while at < size {
+        const code = data[usize.From(at)]
+        if code == quote || code == 10 || code == 13 || (code == 92 && quote == 34) { break }
+        at += 1
+    }
+    at
+}
+
+// Whether a key of letters, digits, `_`, `.` and `-` is clearly a string: it starts with a letter
+// or `_` and is none of the words for nothing and the truths.
+fn wordIsText(data [u8], from u64, to u64) bool {
+    if to <= from return false
+    const first = data[usize.From(from)]
+    if first >= 48 && first <= 57 return false
+    !wordMayMean(data, from, to - from)
+}
+
+// Whether a word is null, true or false in any mix of small and capital letters. The long way
+// tells which mixes count.
+fn wordMayMean(data [u8], from u64, size u64) bool {
+    if size != 4 && size != 5 return false
+    const word = bits.ReadU32(data, usize.From(from)) | 538976288
+    if size == 4 return word == wordNull() || word == wordTrue()
+    word == wordFals() && (data[usize.From(from + 4)] | 32) == 101
+}
+
+// The letters of `null`, `true` and the first four of `false` as they lie in memory.
+fn wordNull() u32 { 1819047278 }
+
+fn wordTrue() u32 { 1702195828 }
+
+fn wordFals() u32 { 1936482662 }
+
+// Finds a value after a colon that is a part of the text but does not read as it stands there: a
+// scalar on one line in double quotes with escapes of one letter, or a literal block without
+// blank lines. The place of the colon holds the code of how to read it: 6 for the escapes, 7 for
+// a block and 8 for a block without its last line end.
+fn codedAfter(data [u8], colon u64, column u64) pair {
+    const none = pair { end = 0 colon = 0 start = 0 style = 0 after = 0 next = 0 spaces = 0 }
+    const size = u64.From(len(data))
+    if colon + 1 >= size || data[usize.From(colon + 1)] != 32 return none
+    var at = spaceEnd(data, colon + 1)
+    if at >= size return none
+    const first = data[usize.From(at)]
+    if first == 34 {
+        const start = at + 1
+        at = quotedStop(data, start, 34)
+        while at + 1 < size && data[usize.From(at)] == 92 {
+            const letter = i32.From(data[usize.From(at + 1)])
+            if escaped(letter) < 0 return none
+            at = quotedStop(data, at + 2, 34)
+        }
+        if !byteIs(data, at, 34) return none
+        const line = spaceEnd(data, at + 1)
+        if !byteIs(data, line, 10) return none
+        return pair {
+            end = at colon = 6 start = start style = 34 after = at + 1 next = line + 1
+            spaces = spaceEnd(data, line + 1) - line - 1
+        }
+    }
+    if first != 124 return none
+    at += 1
+    var code u64 = 7
+    if byteIs(data, at, 45) {
+        code = 8
+        at += 1
+    }
+    if !byteIs(data, at, 10) return none
+    const start = at + 1
+    const indent = spaceEnd(data, start) - start
+    if indent <= column return none
+    var line = start
+    while line < size {
+        const words = spaceEnd(data, line)
+        if words >= size return none
+        const byte = data[usize.From(words)]
+        // Blank lines, tabs and lines that are neither in the block nor out of it need the long
+        // way.
+        if byte == 10 || byte == 13 || byte == 9 return none
+        if words - line < indent {
+            if words - line > column || byte == 35 return none
+            return pair {
+                end = line colon = code start = start style = 124 after = line next = line
+                spaces = words - line
+            }
+        }
+        const end = breakFrom(data, words)
+        if !byteIs(data, end, 10) return none
+        line = end + 1
+    }
+    none
+}
+
+// The text of a part that codedAfter found.
+fn decoded(source String, from u64, to u64, code u64) String {
+    var out = text.NewBuilder()
+    var at = from
+    if code == 6 {
+        while at < to {
+            var stop = quotedStop(source, at, 34)
+            if stop > to { stop = to }
+            if stop > at {
+                const wrote = out.Write(sliceOf(source, at, stop)) else { return "" }
+                discard wrote
+            }
+            if stop >= to { break }
+            const wide = u64.From(escaped(byteOf(source, stop + 1))) else { return "" }
+            const wrote = out.WriteCodePoint(wide) else { return "" }
+            discard wrote
+            at = stop + 2
+        }
+    } else {
+        const indent = spaceEnd(source, from) - from
+        while at < to {
+            const end = breakFrom(source, at)
+            var stop = end + 1
+            if code == 8 && stop >= to { stop = end }
+            const wrote = out.Write(sliceOf(source, at + indent, stop)) else { return "" }
+            discard wrote
+            at = end + 1
+        }
+    }
+    const whole = out.Finish() else { return "" }
+    whole
+}
+
+// Finds an entry that is a plain key with a simple value on one line.
+fn plainPair(data [u8], from u64, lineStart u64, column u64) pair {
+    const colon = plainKey(data, from)
+    if colon == 0 return pair { end = 0 colon = 0 start = 0 style = 0 after = 0 next = 0 spaces = 0 }
+    plainAfter(data, colon, lineStart, column)
+}
+
+// The line after this one.
+struct line {
+    // Holds where it starts, or zero when the long way has to find it.
+    start u64
+    spaces u64
+}
+
+// Finds the next line when only spaces and one line feed lie before it, and it holds something
+// that is not a comment, a tab or the mark of a document.
+fn nextLine(data [u8], from u64) line {
+    const none = line { start = 0 spaces = 0 }
+    const size = u64.From(len(data))
+    var at = from
+    while at < size && data[usize.From(at)] == 32 {
+        at += 1
+    }
+    if at >= size || data[usize.From(at)] != 10 return none
+    at += 1
+    const start = at
+    while at < size && data[usize.From(at)] == 32 {
+        at += 1
+    }
+    if at >= size return none
+    const code = data[usize.From(at)]
+    if code == 10 || code == 13 || code == 9 || code == 35 return none
+    if at == start && (code == 45 || code == 46) && at + 2 < size &&
+        data[usize.From(at + 1)] == code && data[usize.From(at + 2)] == code {
+        return none
+    }
+    line { start = start spaces = at - start }
+}
+
+fn byteIs(data [u8], at u64, code u8) bool {
+    at < u64.From(len(data)) && data[usize.From(at)] == code
+}
+
+// The first place from a position on that holds no space.
+fn spaceEnd(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    while at < size && data[usize.From(at)] == 32 {
+        at += 1
+    }
+    at
+}
+
+// The same for the start of a line, sixteen bytes at a time.
+fn spacesEnd(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    const space = Vector<u8, 16>.Splat(32)
+    const none = Vector<i8, 16>.Splat(0)
+    var at = from
+    while at + 16 <= size {
+        const other = Vector<u8, 16>.Read(data, usize.From(at)).Equal(space).Equal(none).First()
+        if other < 16 return at + u64.From(other)
+        at += 16
+    }
+    spaceEnd(data, at)
+}
+
+// The end of a word of letters, digits, `_`, `.` and `-` that starts with a letter, a digit or
+// `_`. The place itself when no such word starts there.
+fn wordEnd(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    if at >= size || !wordByte(data[usize.From(at)]) return from
+    while at < size {
+        const code = data[usize.From(at)]
+        if !wordByte(code) && code != 46 && code != 45 { break }
+        at += 1
+    }
+    at
+}
+
+// Where the bracket stands that opens a list after a colon and spaces, when the list is on one
+// line, holds only plain words with commas between them, and ends the line. Zero for every
+// other value.
+fn wordList(data [u8], colon u64) u64 {
+    const size = u64.From(len(data))
+    if colon + 1 >= size || data[usize.From(colon)] != 58 || data[usize.From(colon + 1)] != 32 {
+        return 0
+    }
+    const open = spaceEnd(data, colon + 1)
+    if !byteIs(data, open, 91) return 0
+    var at = spaceEnd(data, open + 1)
+    while !byteIs(data, at, 93) {
+        const end = wordEnd(data, at)
+        if end == at return 0
+        at = spaceEnd(data, end)
+        if byteIs(data, at, 93) { break }
+        if !byteIs(data, at, 44) return 0
+        at = spaceEnd(data, at + 1)
+        // A comma before the closing bracket takes the long way.
+        if byteIs(data, at, 93) return 0
+    }
+    at = spaceEnd(data, at + 1)
+    if !byteIs(data, at, 10) return 0
+    open
+}

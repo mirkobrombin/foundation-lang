@@ -1,0 +1,857 @@
+package std.yaml
+
+import std.array as rows
+import std.map
+import std.text
+
+// Holds how deep values may nest.
+fn deepest() i32 {
+    200
+}
+
+methods reader {
+    fn enter(&self) bool {
+        self.depth += 1
+        if self.depth > deepest() {
+            self.fail("values nest too deeply")
+        }
+        self.ok()
+    }
+
+    // Reads the value that belongs to a sign, a key or a document. It must be
+    // further in than its parent. A list may stand as far in as the key it
+    // belongs to when `level` is set, and with `compact` a map or a list may
+    // start on the line of the sign.
+    fn node(&self, parent i64, level bool, compact bool) void {
+        if !self.enter() return
+        self.nodeInside(parent, level, compact)
+        self.depth -= 1
+    }
+
+    fn nodeInside(&self, parent i64, level bool, compact bool) void {
+        var marks = noMarks()
+        var fresh = compact
+        var crossed = false
+        while self.ok() {
+            if self.skip() {
+                crossed = true
+                fresh = true
+            }
+            if self.ended() || (crossed && self.isOutside(parent, level)) {
+                self.addEmpty(marks)
+                return
+            }
+            if self.isSign(45) || self.isSign(63) {
+                self.collection(fresh, marks)
+                return
+            }
+            const next = self.leading(marks) else {
+                self.content(parent, fresh, marks)
+                return
+            }
+            marks = next
+        }
+    }
+
+    fn isOutside(self, parent i64, level bool) bool {
+        const indent = self.indent()
+        if indent > parent return false
+        !(level && indent == parent && self.isSign(45))
+    }
+
+    // Reads an anchor and a tag that have their line for themselves, and so
+    // belong to what follows. Returns nothing, having read nothing, when
+    // more is on the line.
+    fn leading(&self, before marks) Option<marks> {
+        const code = self.peek()
+        if code != 38 && code != 33 return .None
+        const at = self.at
+        const found = self.marks()
+        if !self.ok() return .None
+        const alone = isGap(self.peek()) || self.atComment()
+        if !alone {
+            self.at = at
+            return .None
+        }
+        self.joined(before, found)
+    }
+
+    fn joined(&self, before marks, found marks) Option<marks> {
+        const twice = (before.anchor != "" && found.anchor != "") ||
+            (before.tag != "" && found.tag != "")
+        if twice {
+            self.fail("value has two anchors or tags")
+        }
+        .Some(marks {
+            anchor = before.anchor + found.anchor
+            tag = before.tag + found.tag
+        })
+    }
+
+    fn collection(&self, fresh bool, marks marks) void {
+        if !fresh || self.tabbed {
+            self.fail("a list or map cannot start here")
+            return
+        }
+        if self.isSign(45) {
+            self.list(self.column(), marks)
+            return
+        }
+        self.starts(.MapStart, marks)
+        self.map(self.column(), false)
+    }
+
+    fn list(&self, column i64, marks marks) void {
+        self.starts(.ListStart, marks)
+        while self.ok() {
+            self.at += 1
+            if !self.listedMap() {
+                self.node(column, false, true)
+            }
+            if !self.another(column) || !self.isSign(45) {
+                break
+            }
+        }
+        self.ends(.ListEnd)
+    }
+
+    // Opens a list or a map that has lines of its own.
+    fn starts(&self, mark mark, marks marks) void {
+        if !marks.any() && self.direct() {
+            if mark == .MapStart {
+                self.work.opens(self.source, 6)
+            } else {
+                self.work.opens(self.source, 5)
+            }
+            self.checkValue(self.at)
+            return
+        }
+        self.add(mark, 0, marks, "")
+    }
+
+    fn ends(&self, mark mark) void {
+        if self.direct() {
+            self.work.end()
+            return
+        }
+        self.add(mark, 0, noMarks(), "")
+    }
+
+    // Goes to the next entry of a list or map, and tells whether there may be
+    // one.
+    fn another(&self, column i64) bool {
+        if !self.ok() return false
+        // Most entries end their line, and the next line starts another one no further in.
+        if self.landed != 0 && self.landed == self.at {
+            if self.column() > column {
+                self.fail("line is indented too far")
+            }
+            return self.column() == column
+        }
+        const next = nextLine(self.source, self.at)
+        if next.start != 0 {
+            const spaces = i64.From(next.spaces) else {
+                return false
+            }
+            if spaces <= column {
+                self.lineStart = next.start
+                self.at = next.start + next.spaces
+                self.landed = self.at
+                self.tabbed = false
+                return spaces == column
+            }
+        }
+        discard self.skip()
+        if self.ended() || !self.ok() return false
+        if !self.atIndent() {
+            if self.tabbed && self.indent() < self.column() {
+                self.fail("a tab cannot indent")
+            } else {
+                self.fail("expected the end of the line")
+            }
+            return false
+        }
+        if self.column() > column {
+            self.fail("line is indented too far")
+        }
+        self.ok() && self.column() == column
+    }
+
+    // Reads the entries of a map. With `ready` the first key is read already
+    // and its colon comes next.
+    fn map(&self, column i64, ready bool) void {
+        var keyed = ready
+        while self.ok() {
+            if keyed {
+                if !self.plainValue(column) {
+                    self.at += 1
+                    self.node(column, true, false)
+                }
+            } else {
+                if !self.plainEntry(column) {
+                    self.entry(column)
+                }
+            }
+            keyed = false
+            if !self.another(column) {
+                break
+            }
+        }
+        self.ends(.MapEnd)
+    }
+
+    // Reads a list in brackets after the colon of a key, when it is on one line and holds only
+    // plain words, in one pass. It adds the same marks as the long way: the start of the list,
+    // a scalar for each word and the end.
+    fn plainList(&self, colon u64) bool {
+        // The long way goes three values deeper for the words of such a list.
+        if self.depth + 3 > deepest() return false
+        const open = wordList(self.source, colon)
+        if open == 0 return false
+        self.at = open
+        if self.direct() {
+            self.work.opens(self.source, 5)
+            self.checkValue(open)
+        } else {
+            self.events.Push(event {
+                mark = .ListStart style = 1 from = 0 to = 0 kept = 0 anchor = 0 tag = 0 at = open
+            })
+        }
+        var at = spaceEnd(self.source, open + 1)
+        while self.source != "" {
+            const end = wordEnd(self.source, at)
+            if end == at { break }
+            self.at = end
+            self.addPlain(at, end)
+            at = spaceEnd(self.source, end)
+            if !byteIs(self.source, at, 44) { break }
+            at = spaceEnd(self.source, at + 1)
+        }
+        // The closing bracket stands here.
+        self.at = at + 1
+        if self.direct() {
+            self.work.end()
+        } else {
+            self.events.Push(event {
+                mark = .ListEnd style = 1 from = 0 to = 0 kept = 0 anchor = 0 tag = 0 at = at + 1
+            })
+        }
+        self.tabbed = false
+        true
+    }
+
+    // Reads a plain value that follows the colon of a key and ends its line, in one pass.
+    fn plainValue(&self, column i64) bool {
+        if self.depth + 2 > deepest() return false
+        const limit = u64.From(column) else {
+            return false
+        }
+        const found = plainAfter(self.source, self.at, self.lineStart, limit)
+        if found.after == 0 return self.plainList(self.at)
+        self.at = found.after
+        self.addSimple(found.style, found.start, found.end)
+        self.tabbed = false
+        true
+    }
+
+    // Reads a plain key with a plain value on its line in one pass, which most entries are, and
+    // adds the same two scalars as the long way. Any other entry is left as it was.
+    fn plainEntry(&self, column i64) bool {
+        // The long way goes two values deeper while it reads the key and the value.
+        if self.depth + 2 > deepest() return false
+        const limit = u64.From(column) else {
+            return false
+        }
+        if self.direct() && self.entries(limit) return true
+        const colon = plainKey(self.source, self.at)
+        if colon == 0 return false
+        const key = self.at
+        const found = plainAfter(self.source, colon, self.lineStart, limit)
+        self.at = colon
+        self.addPlain(key, colon)
+        if found.after == 0 {
+            if self.plainList(colon) return true
+            // The key is read. Its value takes the long way.
+            self.at = colon + 1
+            self.node(column, true, false)
+            return true
+        }
+        self.at = found.after
+        self.addSimple(found.style, found.start, found.end)
+        self.tabbed = false
+        true
+    }
+
+    // Makes the entries of a map from here on, for as long as each is a word with a scalar that
+    // its bytes decide. Tells whether there was one. The first other entry is left unread.
+    fn entries(&self, limit u64) bool {
+        var any = false
+        var key = self.at
+        var line = self.lineStart
+        while self.misfit == "" {
+            const done = self.work.pairs(self.source, self.source, key, line, limit)
+            if done.any {
+                any = true
+                self.tabbed = false
+                self.at = done.after
+                self.lineStart = done.line
+                if done.wrong { self.checkValue(self.at) }
+                if done.wrong || done.next == 0 return true
+                line = done.next
+                key = done.key
+            }
+            const colon = plainKey(self.source, key)
+            if colon == 0 || !wordIsText(self.source, key, colon) return any
+            var found = plainAfter(self.source, colon, line, limit)
+            var kind u64 = 4
+            var code u64 = 5
+            var size u64 = 0
+            if found.after == 0 {
+                found = codedAfter(self.source, colon, limit)
+                if found.after == 0 {
+                    // A list of words in brackets, or a list or map on the lines that follow.
+                    if !self.inner(key, colon, line, limit) return any
+                    any = true
+                    if !self.ok() return true
+                    if self.landed != self.at {
+                        const further = nextLine(self.source, self.at)
+                        if further.start == 0 || further.spaces > limit return true
+                        self.lineStart = further.start
+                        self.at = further.start + further.spaces
+                        self.landed = self.at
+                    }
+                    if self.at - self.lineStart != limit return true
+                    line = self.lineStart
+                    key = self.at
+                    continue
+                }
+                code = found.colon
+            } else {
+                if found.style == 58 {
+                    const value = quickHeld(self.source, found.start, found.end)
+                    if !value.known return any
+                    kind = value.kind
+                    code = value.code
+                    size = value.size
+                }
+            }
+            any = true
+            self.tabbed = false
+            self.at = found.after
+            self.lineStart = line
+            if code > 6 {
+                // A block ends where the next line starts.
+                self.lineStart = found.next
+                if found.spaces > 0 || wordAt(self.source, found.next) {
+                    self.at = found.next + found.spaces
+                    self.landed = self.at
+                }
+            }
+            if !self.work.pair(self.source, key, colon, kind, code, size, found.start, found.end) {
+                self.checkValue(self.at)
+            }
+            if found.next == 0 || found.spaces != limit return true
+            line = found.next
+            key = line + found.spaces
+        }
+        any
+    }
+
+    // Makes a key and its value when that is a list of plain words in brackets, or a map or list
+    // that starts on the next line with a plain key or a sign. Leaves anything else unread.
+    fn inner(&self, key u64, colon u64, line u64, limit u64) bool {
+        if byteIs(self.source, colon + 1, 32) {
+            const after = self.work.words(self.source, key, colon)
+            if after == 0 return false
+            self.lineStart = line
+            self.at = after
+            self.tabbed = false
+            self.checkValue(spaceEnd(self.source, colon + 1))
+            return true
+        }
+        const next = nextLine(self.source, colon + 1)
+        if next.start == 0 || self.depth + 3 > deepest() return false
+        const from = next.start + next.spaces
+        const column = i64.From(next.spaces) else { return false }
+        const listed = byteIs(self.source, from, 45) && byteIs(self.source, from + 1, 32)
+        // Where the first key ends, which is the place that an error of the map names.
+        var named = from
+        if listed {
+            if next.spaces < limit return false
+        } else {
+            if next.spaces <= limit return false
+            const inside = plainKey(self.source, from)
+            if inside == 0 || inside - from > 1024 return false
+            named = inside
+        }
+        self.at = colon
+        self.addPlain(key, colon)
+        self.lineStart = next.start
+        self.at = from
+        self.tabbed = false
+        self.depth += 1
+        if listed {
+            self.list(column, noMarks())
+        } else {
+            self.at = named
+            self.starts(.MapStart, noMarks())
+            self.at = from
+            self.map(column, false)
+        }
+        self.depth -= 1
+        true
+    }
+
+    // Reads the map that starts right after the sign of a list with a plain key. Leaves any
+    // other value of the list unread.
+    fn listedMap(&self) bool {
+        if self.depth + 3 > deepest() || !self.direct() return false
+        if !byteIs(self.source, self.at, 32) return false
+        const from = spaceEnd(self.source, self.at)
+        const colon = plainKey(self.source, from)
+        if colon == 0 || colon - from > 1024 return false
+        self.at = from
+        self.tabbed = false
+        self.depth += 1
+        self.starts(.MapStart, noMarks())
+        self.map(self.column(), false)
+        self.depth -= 1
+        true
+    }
+
+    fn entry(&self, column i64) void {
+        if self.isSign(63) {
+            self.at += 1
+            self.node(column, true, true)
+            if self.another(column) && self.isSign(58) {
+                self.at += 1
+                self.node(column, true, true)
+            } else {
+                self.addEmpty(noMarks())
+            }
+            return
+        }
+        const line = self.lineStart
+        self.flowNode(column, false)
+        self.blanks()
+        if !self.isSign(58) || self.lineStart != line {
+            self.fail("expected a key with a colon")
+            return
+        }
+        self.at += 1
+        self.node(column, true, false)
+    }
+
+    // Reads a scalar or a value in brackets, and the map it is the first key
+    // of when a colon follows.
+    fn content(&self, parent i64, fresh bool, marks marks) void {
+        // A plain key that starts a map is read in one pass: the start of the map and the key
+        // are added as the long way adds them, and the entries follow.
+        if fresh && !self.tabbed && self.depth + 1 <= deepest() {
+            const colon = plainKey(self.source, self.at)
+            if colon != 0 && colon - self.at <= 1024 {
+                const column = self.column()
+                const key = self.at
+                self.at = colon
+                self.starts(.MapStart, marks)
+                self.addPlain(key, colon)
+                self.map(column, true)
+                return
+            }
+        }
+        const code = self.peek()
+        const first = self.events.Len()
+        const line = self.lineStart
+        const column = self.column()
+        const start = self.at
+        const tabbed = self.tabbed
+        if self.blockScalar(parent, marks) return
+        self.flowNode(parent, false)
+        const end = self.at
+        self.blanks()
+        if !self.ok() return
+        if self.isSign(58) {
+            if self.lineStart != line || self.at - start > 1024 {
+                self.fail("a key must be on one line")
+            }
+            if !fresh || tabbed {
+                self.fail("a map cannot start here")
+            }
+            self.openBefore(first, 0, marks)
+            self.map(column, true)
+            return
+        }
+        self.at = end
+        self.give(first, marks)
+    }
+
+    // Reads a block scalar when one comes, after its own marks if it has any.
+    fn blockScalar(&self, parent i64, before marks) bool {
+        const at = self.at
+        const found = self.marks()
+        const code = self.peek()
+        if !self.ok() return true
+        if code != 124 && code != 62 {
+            self.at = at
+            return false
+        }
+        const marks = self.joined(before, found) else {
+            return true
+        }
+        const value = self.block(parent)
+        self.add(.Scalar, code, marks, $value)
+        true
+    }
+
+    // Gives marks from a line before to a value that was read.
+    fn give(&self, index usize, marks marks) void {
+        if !marks.any() return
+        var clash = false
+        const anchor = self.keep(marks.anchor)
+        const tag = self.keep(marks.tag)
+        if index < self.events.Len() {
+            const event = self.events[index]
+            clash = event.mark == .Alias || (event.anchor != 0 && anchor != 0) ||
+                (event.tag != 0 && tag != 0)
+            if event.anchor == 0 {
+                self.events[index].anchor = anchor
+            }
+            if event.tag == 0 {
+                self.events[index].tag = tag
+            }
+        }
+        if clash {
+            self.fail("value has two anchors or tags")
+        }
+    }
+
+    // Reads a value that is written as in brackets. Tells whether a colon
+    // right after it can end a key.
+    fn flowNode(&self, parent i64, flow bool) bool {
+        if !self.enter() return false
+        const out = self.flowInside(parent, flow)
+        self.depth -= 1
+        out
+    }
+
+    fn flowInside(&self, parent i64, flow bool) bool {
+        const marks = self.marks()
+        if flow {
+            self.gap(parent)
+        }
+        const code = self.peek()
+        if code == 42 {
+            self.alias(marks)
+            return false
+        }
+        if code == 34 || code == 39 {
+            var value = ""
+            if code == 34 {
+                value = self.double(parent)
+            } else {
+                value = self.single(parent)
+            }
+            self.add(.Scalar, code, marks, $value)
+            return true
+        }
+        if code == 91 {
+            self.flowList(parent, marks)
+            return true
+        }
+        if code == 123 {
+            self.flowMap(parent, marks)
+            return true
+        }
+        self.plainNode(parent, flow, marks)
+        false
+    }
+
+    fn plainNode(&self, parent i64, flow bool, marks marks) void {
+        if self.startsPlain(flow) {
+            const piece { plain from to whole } = self.plain(parent, flow)
+            if plain {
+                self.addPart(58, marks, from, to)
+                return
+            }
+            self.add(.Scalar, 58, marks, $whole)
+            return
+        }
+        const code = self.peek()
+        const empty = self.isColon(flow) || (flow && isFlowSign(code))
+        if !empty {
+            self.fail("a value cannot start like this")
+        }
+        self.addEmpty(marks)
+    }
+
+    fn isColon(self, flow bool) bool {
+        self.peek() == 58 && !self.goesOn(self.ahead(1), flow)
+    }
+
+    fn alias(&self, marks marks) void {
+        self.at += 1
+        if marks.any() {
+            self.fail("an alias cannot have an anchor or a tag")
+        }
+        const name = self.name()
+        self.add(.Alias, 0, noMarks(), $name)
+    }
+
+    // Goes to the next thing inside brackets.
+    fn gap(&self, parent i64) void {
+        const crossed = self.skip()
+        if self.ended() {
+            self.fail("bracket is not closed")
+            return
+        }
+        if crossed && self.indent() <= parent {
+            self.fail("line is not indented enough")
+        }
+    }
+
+    fn flowList(&self, parent i64, marks marks) void {
+        self.add(.ListStart, 1, marks, "")
+        self.at += 1
+        self.gap(parent)
+        while self.ok() && self.peek() != 93 {
+            self.flowItem(parent)
+            self.comma(parent, 93)
+        }
+        self.at += 1
+        self.add(.ListEnd, 1, noMarks(), "")
+    }
+
+    // Reads the comma after an entry, unless the bracket closes.
+    fn comma(&self, parent i64, closing i32) void {
+        self.gap(parent)
+        if !self.ok() || self.peek() == closing return
+        if self.peek() != 44 {
+            self.fail("expected a comma or the closing bracket")
+            return
+        }
+        self.at += 1
+        self.gap(parent)
+    }
+
+    fn flowItem(&self, parent i64) void {
+        const first = self.events.Len()
+        const line = self.lineStart
+        const start = self.at
+        if self.isSign(63) {
+            self.openBefore(first, 1, noMarks())
+            self.flowPair(parent)
+            self.add(.MapEnd, 1, noMarks(), "")
+            return
+        }
+        if self.peek() == 44 {
+            self.fail("expected a value")
+            return
+        }
+        const closed = self.flowNode(parent, true)
+        self.gap(parent)
+        if !self.isColon(true) && !(closed && self.peek() == 58) return
+        if self.lineStart != line || self.at - start > 1024 {
+            self.fail("a key must be on one line")
+        }
+        self.openBefore(first, 1, noMarks())
+        self.flowValue(parent)
+        self.add(.MapEnd, 1, noMarks(), "")
+    }
+
+    fn flowMap(&self, parent i64, marks marks) void {
+        self.add(.MapStart, 1, marks, "")
+        self.at += 1
+        self.gap(parent)
+        while self.ok() && self.peek() != 125 {
+            if self.peek() == 44 {
+                self.fail("expected a key")
+            }
+            self.flowPair(parent)
+            self.comma(parent, 125)
+        }
+        self.at += 1
+        self.add(.MapEnd, 1, noMarks(), "")
+    }
+
+    // Reads a key and the value after its colon, if there is one.
+    fn flowPair(&self, parent i64) void {
+        if self.isSign(63) {
+            self.at += 1
+            self.gap(parent)
+        }
+        const closed = self.flowNode(parent, true)
+        self.gap(parent)
+        if self.isColon(true) || (closed && self.peek() == 58) {
+            self.flowValue(parent)
+            return
+        }
+        self.addEmpty(noMarks())
+    }
+
+    fn flowValue(&self, parent i64) void {
+        self.at += 1
+        self.gap(parent)
+        if self.ok() {
+            discard self.flowNode(parent, true)
+        }
+    }
+
+    // Reads every document of the text.
+    fn stream(&self) void {
+        // A byte order mark may come first.
+        if self.peek() == 239 && self.ahead(1) == 187 && self.ahead(2) == 191 {
+            self.at += 3
+            self.lineStart = self.at
+        }
+        var open = true
+        while self.ok() {
+            discard self.skip()
+            const directed = open && self.directives()
+            if self.at >= self.size {
+                if directed {
+                    self.fail("expected ---")
+                }
+                return
+            }
+            if self.atMark() && self.peek() == 46 {
+                if directed {
+                    self.fail("expected ---")
+                }
+                self.closeLine()
+                open = true
+                continue
+            }
+            open = self.document(open, directed)
+        }
+    }
+
+    // Goes over a mark, after which only a comment may come.
+    fn closeLine(&self) void {
+        self.at += 3
+        if !self.skip() && self.at < self.size {
+            self.fail("expected the end of the line")
+        }
+    }
+
+    // Reads one document. Tells whether its end is written, so that anything
+    // may follow.
+    fn document(&self, open bool, directed bool) bool {
+        const written = self.atMark()
+        if !written && (directed || !open) {
+            self.fail("expected ---")
+            return false
+        }
+        self.add(.DocumentStart, 1 if written else 0, noMarks(), "")
+        if written {
+            self.at += 3
+        }
+        self.node(-1, false, !written)
+        discard self.skip()
+        if !self.ended() {
+            self.fail("expected the end of the document")
+        }
+        const closed = self.at < self.size && self.peek() == 46
+        if closed && self.ok() {
+            self.closeLine()
+        }
+        self.add(.DocumentEnd, 1 if closed else 0, noMarks(), "")
+        self.handles = map.NewText<String>()
+        if self.composing && self.ok() {
+            self.settle()
+            // The next document is taken to be as large as this one.
+            const values = self.work.used
+            const done = replace self.work with newComposer(values)
+            self.documents.Push(documentOf($done))
+        }
+        closed
+    }
+
+    // Reads the lines with a percent sign before a document.
+    fn directives(&self) bool {
+        var any = false
+        var version = false
+        while self.ok() && self.peek() == 37 && self.at == self.lineStart {
+            any = true
+            const words = self.words()
+            const name = wordOf(words, 0)
+            if name == "%YAML" {
+                if version || !isVersion(words) {
+                    self.fail("bad %YAML line")
+                }
+                version = true
+            }
+            if name == "%TAG" {
+                if words.Len() != 3 {
+                    self.fail("bad %TAG line")
+                }
+                const prefix = wordOf(words, 2)
+                discard self.handles.Set(wordOf(words, 1), $prefix)
+            }
+            discard self.skip()
+        }
+        any
+    }
+
+    // Reads the words of a line up to its end or a comment.
+    fn words(&self) rows.Array<String> {
+        var out = rows.New<String>()
+        while !isBreak(self.peek()) && self.at < self.size {
+            const start = self.at
+            while !isGap(self.peek()) {
+                self.at += 1
+            }
+            out.Push(self.part(start, self.at))
+            self.blanks()
+            if self.atComment() return out
+        }
+        out
+    }
+}
+
+// Reports whether a line names a version, such as `1.2`.
+fn isVersion(words rows.Array<String>) bool {
+    const version = wordOf(words, 1)
+    const dot = text.Find(version, ".") else {
+        return false
+    }
+    const major = sliceOf(version, 0, dot)
+    const minor = sliceOf(version, dot + 1, text.ByteLen(version))
+    words.Len() == 2 && isNumber(major) && isNumber(minor)
+}
+
+fn isNumber(value String) bool {
+    const size = text.ByteLen(value)
+    var at u64 = 0
+    while at < size {
+        const code = byteOf(value, at)
+        if code < 48 || code > 57 return false
+        at += 1
+    }
+    size > 0
+}
+
+fn wordOf(words rows.Array<String>, index usize) String {
+    if index >= words.Len() return ""
+    text.Copy(words[index])
+}
+
+fn readerOf($source String) reader {
+    const size = text.ByteLen(source)
+    reader {
+        source = source
+        size = size
+        at = 0
+        lineStart = 0
+        wrong = ""
+        tabbed = false
+        depth = 0
+        events = rows.New<event>()
+        extras = rows.New<String>()
+        handles = map.NewText<String>()
+        landed = 0
+        composing = false
+        work = newComposer(0)
+        documents = rows.New<Document>()
+        misfit = ""
+    }
+}

@@ -64,6 +64,23 @@ struct Builder {
         .Ok(finishBuilderNative(handle))
     }
 
+    /// Adds a part at the end. A closed builder panics.
+    fn Add(&self, part String) void {
+        if self.handle == 0 {
+            panic("the text builder is closed")
+        }
+        appendBuilderNative(self.handle, part)
+    }
+
+    /// Returns the text and starts over with an empty one. A closed builder panics.
+    fn Take(&self) String {
+        const handle = replace self.handle with openBuilderNative()
+        if handle == 0 {
+            panic("the text builder is closed")
+        }
+        finishBuilderNative(handle)
+    }
+
     fn Close(&self) bool {
         const handle = replace self.handle with 0
         if handle == 0 {

@@ -1,0 +1,223 @@
+package std.cli
+
+import std.array
+import std.text
+
+// Holds how wide the help is.
+fn width() u64 {
+    80
+}
+
+// A line of the help with what it explains on the left.
+struct row {
+    left String
+    right String
+}
+
+struct table {
+    title String
+    rows array.Array<row>
+
+    fn add(&self, left String, right String) void {
+        const row = row { left = text.Copy(left) right = text.Copy(right) }
+        self.rows.Push($row)
+    }
+
+    fn widest(self) u64 {
+        var out u64 = 0
+        for row in self.rows {
+            const size = lettersIn(row.left)
+            // A long one gets a line of its mine.
+            if size > out && size <= 30 {
+                out = size
+            }
+        }
+        out
+    }
+
+    fn written(self, column u64) String {
+        if self.rows.IsEmpty() return ""
+        var out = "\n" + self.title + ":\n"
+        for row in self.rows {
+            out += "  " + row.left
+            if row.right == "" {
+                out += "\n"
+                continue
+            }
+            var from = lettersIn(row.left) + 2
+            if from + 2 > column {
+                out += "\n"
+                from = 0
+            }
+            out += blanks(column - from) + wrapped(row.right, column) + "\n"
+        }
+        out
+    }
+}
+
+fn newTable(title String) table {
+    table { title = text.Copy(title) rows = array.New<row>() }
+}
+
+fn blanks(count u64) String {
+    var out = ""
+    var left = count
+    while left > 0 {
+        out += " "
+        left -= 1
+    }
+    out
+}
+
+// Counts the characters of a text.
+fn lettersIn(value String) u64 {
+    var out u64 = 0
+    var at u64 = 0
+    while at < text.ByteLen(value) {
+        const code = byteOf(value, at)
+        if code < 128 || code > 191 {
+            out += 1
+        }
+        at += 1
+    }
+    out
+}
+
+// Breaks a text between words so that it stays right of a column.
+fn wrapped(value String, column u64) String {
+    const size = text.ByteLen(value)
+    var out = ""
+    var used = column
+    var start u64 = 0
+    while start < size {
+        var end = start
+        while end < size && byteOf(value, end) != 32 {
+            end += 1
+        }
+        const word = sliceOf(value, start, end)
+        const wide = lettersIn(word)
+        if out != "" {
+            if used + 1 + wide > width() {
+                out += "\n" + blanks(column)
+                used = column
+            } else {
+                out += " "
+                used += 1
+            }
+        }
+        out += word
+        used += wide
+        start = end + 1
+    }
+    out
+}
+
+fn valueName(flag Flag) String {
+    if flag.Value == "" return "VALUE"
+    text.Copy(flag.Value)
+}
+
+fn flagLeft(flag Flag) String {
+    var out = "    "
+    if flag.Short != "" {
+        out = "-" + flag.Short + ", "
+    }
+    out += "--" + flag.Name
+    if flag.Kind == .Switch return out
+    out + " <" + valueName(flag) + ">"
+}
+
+fn note(help String, name String, value String) String {
+    if value == "" return text.Copy(help)
+    const gap = "" if help == "" else " "
+    help + gap + "[" + name + value + "]"
+}
+
+fn flagRight(flag Flag) String {
+    var out = note(flag.Help, "one of: ", spaced(flag.Choices))
+    out = note(out, "default: ", flag.Default)
+    out = note(out, "env: ", flag.Env)
+    if flag.Required {
+        out = note(out, "", "required")
+    }
+    out
+}
+
+fn argumentUse(argument Argument) String {
+    var out = "<" + argument.Name + ">"
+    if argument.Repeated {
+        out += "..."
+    }
+    if argument.Optional return "[" + out + "]"
+    out
+}
+
+fn argumentRight(argument Argument) String {
+    const out = note(argument.Help, "one of: ", spaced(argument.Choices))
+    note(out, "default: ", argument.Default)
+}
+
+fn usage(command Command, title String) String {
+    var out = "Usage: " + title + " [OPTIONS]"
+    for flag in command.flags {
+        if flag.Required && flag.Default == "" {
+            out += " --" + flag.Name + " <" + valueName(flag) + ">"
+        }
+    }
+    for argument in command.arguments {
+            out += " " + argumentUse(argument)
+        }
+    if !command.commands.IsEmpty() {
+        const needed = command.arguments.IsEmpty()
+        out += " <COMMAND>" if needed else " [COMMAND]"
+    }
+    out + "\n"
+}
+
+// Writes the help of a command. The first `outer` options come from the
+// commands around it.
+fn helpText(
+    command Command,
+    title String,
+    flags array.Array<Flag>,
+    outer usize,
+    versioned bool
+) String {
+    var commands = newTable("Commands")
+    for inner in command.commands {
+            commands.add(inner.name, inner.about)
+        }
+    var arguments = newTable("Arguments")
+    for argument in command.arguments {
+            arguments.add(argumentUse(argument), argumentRight(argument))
+        }
+    var mine = newTable("Options")
+    var others = newTable("Options of all commands")
+    for index in 0..flags.Len() {
+ 
+            if index < outer {
+                others.add(flagLeft(flags[index]), flagRight(flags[index]))
+            } else {
+                mine.add(flagLeft(flags[index]), flagRight(flags[index]))
+            }
+        }
+    mine.add("-h, --help", "Show this help")
+    if versioned {
+        mine.add("-V, --version", "Show the version")
+    }
+    var column = greater(commands.widest(), arguments.widest())
+    column = greater(column, greater(mine.widest(), others.widest())) + 4
+    var out = ""
+    if command.about != "" {
+        out = wrapped(command.about, 0) + "\n\n"
+    }
+    out + usage(command, title) + commands.written(column) +
+        arguments.written(column) + mine.written(column) +
+        others.written(column)
+}
+
+fn greater(left u64, right u64) u64
+{
+    if left > right return left
+    right
+}

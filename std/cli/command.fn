@@ -1,0 +1,194 @@
+package std.cli
+
+import std.array
+import std.text
+
+// Tells what an option or argument takes.
+enum Kind {
+    // Any text.
+    Text
+    // A whole number.
+    Integer
+    // A number, with or without a fraction.
+    Number
+    // Nothing: the option is there or not. An argument cannot be a switch.
+    Switch
+}
+
+// An option of a command, such as `-o FILE` or `--verbose`. Only its name is
+// needed.
+struct Flag {
+    // Holds the long name, without its dashes.
+    Name String
+    // Holds the letter of the short name, if it has one.
+    Short String = ""
+    // Tells what the option means, for the help.
+    Help String = ""
+    // Tells what the option takes.
+    Kind Kind = .Text
+    // Names the value in the help, `VALUE` when it is empty.
+    Value String = ""
+    // Holds the value of an option that is not given.
+    Default String = ""
+    // Names the variable of the environment that counts when the option is
+    // not given.
+    Env String = ""
+    // Holds the values that are allowed, with commas between them.
+    Choices String = ""
+    // Tells that the command cannot run without the option.
+    Required bool = false
+    // Tells that the option may come more than once.
+    Repeated bool = false
+}
+
+// A value of a command that has no name before it, such as a file.
+struct Argument {
+    // Holds the name of the value, which the help shows.
+    Name String
+    // Tells what the value means, for the help.
+    Help String = ""
+    // Tells what the argument takes.
+    Kind Kind = .Text
+    // Holds the value of an argument that is not given.
+    Default String = ""
+    // Holds the values that are allowed, with commas between them.
+    Choices String = ""
+    // Tells that the command can run without the argument.
+    Optional bool = false
+    // Tells that the argument takes all values that are left.
+    Repeated bool = false
+}
+
+// A program or one of its commands.
+struct Command {
+    name String
+    about String
+    version String
+    flags array.Array<Flag>
+    arguments array.Array<Argument>
+    commands array.Array<Command>
+
+    // Sets the version, which `--version` shows.
+    fn Version(&self, version String) void {
+        self.version = text.Copy(version)
+    }
+
+    // Adds an option. The commands inside this one take it too.
+    fn Flag(&self, $flag Flag) void {
+        self.flags.Push($flag)
+    }
+
+    // Adds an argument. Arguments are filled in the order they are added.
+    fn Argument(&self, $argument Argument) void {
+        self.arguments.Push($argument)
+    }
+
+    // Adds a command inside this one.
+    fn Command(&self, $command Command) void {
+        self.commands.Push($command)
+    }
+
+    // Finds the place of a command, past the end when there is none.
+    fn command(self, name String) usize {
+        var out = self.commands.Len()
+        for index in 0..self.commands.Len() {
+ 
+                if text.Equal(self.commands[index].name, name) {
+                    out = index
+                }
+            }
+        out
+    }
+}
+
+// Makes a program or a command, with one line on what it does.
+fn New(name String, about String) Command {
+    Command {
+        name = text.Copy(name)
+        about = text.Copy(about)
+        version = ""
+        flags = array.New<Flag>()
+        arguments = array.New<Argument>()
+        commands = array.New<Command>()
+    }
+}
+
+fn copyFlag(flag Flag) Flag {
+    Flag {
+        Name = text.Copy(flag.Name)
+        Short = text.Copy(flag.Short)
+        Help = text.Copy(flag.Help)
+        Kind = flag.Kind
+        Value = text.Copy(flag.Value)
+        Default = text.Copy(flag.Default)
+        Env = text.Copy(flag.Env)
+        Choices = text.Copy(flag.Choices)
+        Required = flag.Required
+        Repeated = flag.Repeated
+    }
+}
+
+fn copyArgument(argument Argument) Argument {
+    Argument {
+        Name = text.Copy(argument.Name)
+        Help = text.Copy(argument.Help)
+        Kind = argument.Kind
+        Default = text.Copy(argument.Default)
+        Choices = text.Copy(argument.Choices)
+        Optional = argument.Optional
+        Repeated = argument.Repeated
+    }
+}
+
+fn copyCommand(command Command) Command {
+    var out = New(command.name, command.about)
+    out.version = text.Copy(command.version)
+    for flag in command.flags {
+            const copy = copyFlag(flag)
+            out.flags.Push($copy)
+        }
+    for argument in command.arguments {
+            const copy = copyArgument(argument)
+            out.arguments.Push($copy)
+        }
+    for inner in command.commands {
+            const copy = copyCommand(inner)
+            out.commands.Push($copy)
+        }
+    out
+}
+
+fn sliceOf(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else {
+        return ""
+    }
+    part
+}
+
+fn after(value String, start u64) String {
+    sliceOf(value, start, text.ByteLen(value))
+}
+
+fn byteOf(value String, at u64) u64 {
+    const code = text.ByteAt(value, at) else {
+        return 0
+    }
+    code
+}
+
+// Cuts a text at every comma.
+fn choicesOf(value String) array.Array<String> {
+    var out = array.New<String>()
+    if value == "" return out
+    var start u64 = 0
+    var at u64 = 0
+    const size = text.ByteLen(value)
+    while at <= size {
+        if at == size || byteOf(value, at) == 44 {
+            out.Push(sliceOf(value, start, at))
+            start = at + 1
+        }
+        at += 1
+    }
+    out
+}

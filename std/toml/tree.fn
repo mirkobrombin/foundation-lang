@@ -1,0 +1,1063 @@
+package std.toml
+
+import std.array
+import std.bits
+import std.date as dates
+import std.map
+import std.math
+import std.text
+
+// Tells what a value is.
+enum Kind {
+    // A table, inline or not.
+    Table
+    // An array, of tables or of any values.
+    Array
+    // A string.
+    String
+    // A whole number of 64 bits with a sign.
+    Integer
+    // A real number.
+    Float
+    // True or false.
+    Bool
+    // A date and time with its distance from UTC.
+    Stamp
+    // A date and time without one.
+    DateTime
+    // A date alone.
+    Date
+    // A time of day alone.
+    Time
+}
+
+// Names a value of a document. It is good until the document changes.
+struct Node {
+    index usize
+}
+
+// A date and time that no zone is known for.
+struct Local {
+    // Holds the date.
+    Date dates.Date
+    // Holds the time of day.
+    Clock dates.Clock
+}
+
+enum held {
+    Nothing
+    Text(String)
+    // A string that the source holds as it reads, from its first byte to the one after its last.
+    Plain(span)
+    Whole(i64)
+    Real(f64)
+    Truth(bool)
+    Moment(dates.Stamp)
+    Wall(Local)
+}
+
+// Tells how a table or array came to be, and so what may still join it.
+enum origin {
+    // A value that is written in one place.
+    Closed
+    // A table that only the header of a table inside it names.
+    Implied
+    // A table with a header, or the whole document.
+    Header
+    // A table that dotted keys make.
+    Dotted
+    // An array that double brackets make.
+    Listed
+}
+
+// A value on its way into the tree.
+struct entry {
+    kind Kind
+    origin origin
+    // Holds where its key starts, or its header.
+    opening u64
+    held held
+}
+
+fn newEntry(kind Kind, origin origin) entry {
+    entry { kind = kind origin = origin opening = 0 held = .Nothing }
+}
+
+fn kindCode(kind Kind) u64 {
+    match kind {
+        Table: 0
+        Array: 1
+        String: 2
+        Integer: 3
+        Float: 4
+        Bool: 5
+        Stamp: 6
+        DateTime: 7
+        Date: 8
+        Time: 9
+    }
+}
+
+fn kindOf(code u64) Kind {
+    if code == 0 return .Table
+    if code == 1 return .Array
+    if code == 2 return .String
+    if code == 3 return .Integer
+    if code == 4 return .Float
+    if code == 5 return .Bool
+    if code == 6 return .Stamp
+    if code == 7 return .DateTime
+    if code == 8 return .Date
+    .Time
+}
+
+fn originCode(origin origin) u64 {
+    match origin {
+        Closed: 0
+        Implied: 1
+        Header: 2
+        Dotted: 3
+        Listed: 4
+    }
+}
+
+fn originOf(code u64) origin {
+    if code == 0 return .Closed
+    if code == 1 return .Implied
+    if code == 2 return .Header
+    if code == 3 return .Dotted
+    .Listed
+}
+
+// A value of a document. The head has its kind in the lowest byte, then how it came to be, then
+// what it holds: nothing, a text of the list, a plain string of the source, a whole number above or
+// below zero, a real number, a truth, a moment or a time of the wall. Its upper half is the hash of
+// the key. The key is a part of the source, from its first byte to the one after its last, or with
+// the highest bit a text of the list. It is zero in an array.
+struct row {
+    head u64
+    key u64
+    payload u64
+    parent u32
+    next u32
+    first u32
+    last u32
+    count u32
+    // Where the value is written.
+    start u32
+    end u32
+    // Where its key starts, or its header.
+    opening u32
+    // The end of the last line that gave this table a value.
+    tail u32
+}
+
+fn emptyRow() row {
+    row {
+        head = 0
+        key = 0
+        payload = 0
+        parent = 0
+        next = 0
+        first = 0
+        last = 0
+        count = 0
+        start = 0
+        end = 0
+        opening = 0
+        tail = 0
+    }
+}
+
+// The lower half of a number. No place of a source needs more, because `Parse` takes none that is
+// as long as four gigabytes.
+fn low(value u64) u32 {
+    const half = u32.From(value & 4294967295) else 0
+    half
+}
+
+fn listed() u64 { 9223372036854775808 }
+
+// A table with this many keys finds them through the index.
+fn indexed() u64 { 16 }
+
+// The values of a document. The first one is the table of the whole, so
+// zero also stands for no value where one is linked.
+struct tree {
+    values array.Array<row>
+    // How many of the rows are in use. The others wait for the values to come.
+    used usize
+    // Keys and strings that the source does not hold as they read.
+    texts array.Array<String>
+    moments array.Array<dates.Stamp>
+    walls array.Array<Local>
+    // The value of a key of a large table, under its table and the hash of the key.
+    index map.Map<u64, usize>
+    // Whether two keys of a table had the same hash.
+    crowded bool
+
+    // Makes room for one more value and returns its place.
+    fn room(&self) usize {
+        const index = self.used
+        if index == self.values.Len() { self.grow() }
+        self.used = index + 1
+        index
+    }
+
+    fn grow(&self) void {
+        var more = self.values.Len()
+        if more < 100 {
+            more = 100
+        }
+        array.Extend<row>(&self.values, more, emptyRow())
+    }
+
+    // Keeps a key that the source does not hold as it reads, and names it.
+    fn keep(&self, $value String) u64 {
+        const index = u64.From(self.texts.Len())
+        self.texts.Push($value)
+        index | listed()
+    }
+
+    fn hashOf(self, source [u8], key u64) u64 {
+        if key >= listed() return hashed(self.texts[usize.From(key - listed())])
+        hashedPart(source, key & 4294967295, key >> 32)
+    }
+
+    // The text of a key.
+    fn nameText(self, source String, key u64) String {
+        if key >= listed() return text.Copy(self.texts[usize.From(key - listed())])
+        const found = text.Slice(source, key & 4294967295, key >> 32) else {
+            return ""
+        }
+        found
+    }
+
+    // Whether a value has a key, which is given with its hash.
+    fn sameKey(self, source [u8], node usize, key u64, hash u64) bool {
+        if (self.values[node].head >> 32) != hash return false
+        const other = self.values[node].key
+        if other == key return true
+        if key < listed() && other < listed() {
+            return sameParts(source, key & 4294967295, key >> 32, other & 4294967295, other >> 32)
+        }
+        if key < listed() {
+            return partIs(source, key & 4294967295, key >> 32, self.texts[usize.From(other - listed())])
+        }
+        if other < listed() {
+            return partIs(source, other & 4294967295, other >> 32, self.texts[usize.From(key - listed())])
+        }
+        self.texts[usize.From(key - listed())] == self.texts[usize.From(other - listed())]
+    }
+
+    // Whether a value has a key that is given as a text.
+    fn keyIs(self, source [u8], node usize, key String, hash u64) bool {
+        if (self.values[node].head >> 32) != hash return false
+        const other = self.values[node].key
+        if other < listed() return partIs(source, other & 4294967295, other >> 32, key)
+        self.texts[usize.From(other - listed())] == key
+    }
+
+    fn add(&self, parent usize, $value entry) usize {
+        const entry { kind origin opening held } = value
+        var code u64 = 0
+        var payload u64 = 0
+        match held {
+            Nothing: {}
+            Text(found): {
+                code = 1
+                payload = u64.From(self.texts.Len())
+                self.texts.Push($found)
+            }
+            Plain(found): {
+                code = 2
+                payload = found.start | (found.end << 32)
+            }
+            Whole(found): {
+                code = 3
+                if found < 0 {
+                    code = 4
+                    // The lowest number has no opposite.
+                    if found == lowest() {
+                        payload = 9223372036854775808
+                    } else {
+                        const size = u64.From(opposite(found)) else 0
+                        payload = size
+                    }
+                } else {
+                    const size = u64.From(found) else 0
+                    payload = size
+                }
+            }
+            Real(found): {
+                code = 5
+                payload = math.Bits(found)
+            }
+            Truth(found): {
+                code = 6
+                if found { payload = 1 }
+            }
+            Moment(found): {
+                code = 7
+                payload = u64.From(self.moments.Len())
+                self.moments.Push(found)
+            }
+            Wall(found): {
+                code = 8
+                payload = u64.From(self.walls.Len())
+                self.walls.Push(found)
+            }
+        }
+        const index = self.room()
+        var fresh = emptyRow()
+        fresh.head = kindCode(kind) | (originCode(origin) << 8) | (code << 16)
+        fresh.payload = payload
+        fresh.parent = low(u64.From(parent))
+        fresh.opening = low(opening)
+        self.values[index] = fresh
+        if index == 0 return 0
+        const last = usize.From(self.values[parent].last)
+        const count = u64.From(self.values[parent].count)
+        if count == 0 {
+            self.values[parent].first = low(u64.From(index))
+        }
+        self.values[parent].last = low(u64.From(index))
+        self.values[parent].count = low(count + 1)
+        if last > 0 {
+            self.values[last].next = low(u64.From(index))
+        }
+        index
+    }
+
+    // Adds a value that is all in its row: a plain string, a number or a truth, written in
+    // one place.
+    fn addRow(
+        &self,
+        parent usize,
+        named bool,
+        key u64,
+        hash u64,
+        kind u64,
+        held u64,
+        payload u64,
+        start u64,
+        end u64
+    ) usize {
+        self.push(parent, named, key, hash, kind | (held << 16), payload, start, end, 0)
+    }
+
+    // Adds a table or an array, which holds nothing itself.
+    fn addNode(
+        &self,
+        parent usize,
+        named bool,
+        key u64,
+        hash u64,
+        kind Kind,
+        origin origin,
+        opening u64
+    ) usize {
+        self.push(parent, named, key, hash, kindCode(kind) | (originCode(origin) << 8), 0, 0, 0,
+            opening)
+    }
+
+    fn push(
+        &self,
+        parent usize,
+        named bool,
+        key u64,
+        hash u64,
+        head u64,
+        payload u64,
+        start u64,
+        end u64,
+        opening u64
+    ) usize {
+        const index = self.room()
+        const place = low(u64.From(index))
+        self.values[index] = row {
+            head = head | (hash << 32)
+            key = key
+            payload = payload
+            parent = low(u64.From(parent))
+            next = 0
+            first = 0
+            last = 0
+            count = 0
+            start = low(start)
+            end = low(end)
+            opening = low(opening)
+            tail = 0
+        }
+        // The parent gets its new last value.
+        const last = usize.From(self.values[parent].last)
+        const count = u64.From(self.values[parent].count)
+        if count == 0 {
+            self.values[parent].first = place
+        }
+        self.values[parent].last = place
+        self.values[parent].count = low(count + 1)
+        if last > 0 {
+            self.values[last].next = place
+        }
+        if named {
+            const one u64 = 1
+            self.values[parent].payload = self.values[parent].payload | (one << (hash & 63))
+            if count + 1 >= indexed() {
+                self.joined(parent, index)
+            }
+        }
+        index
+    }
+
+    // A table keeps one bit for the hash of each of its keys in the word that holds nothing
+    // else, so that a key whose bit is not set is known to be new.
+    fn mark(&self, parent usize, hash u64) void {
+        const one u64 = 1
+        self.values[parent].payload = self.values[parent].payload | (one << (hash & 63))
+    }
+
+    fn marked(self, parent usize, hash u64) bool {
+        ((self.values[parent].payload >> (hash & 63)) & 1) == 1
+    }
+
+    // Reads lines that hold one plain key and one plain value each, and empty lines, one after
+    // the other. Returns the place of the first line that needs the long way: any other kind
+    // of line, and a key that the table has already, which the long way reports.
+    fn plainLines(&self, data [u8], table usize, from u64) u64 {
+        const size = u64.From(len(data))
+        var at = from
+        var stamp = noStamp()
+        while at < size {
+            if data[usize.From(at)] == 10 {
+                at += 1
+                continue
+            }
+            const quick = quickPair(data, at)
+            if quick.end == 0 {
+                // The value is no plain one. A date with a time is read here too, and every
+                // other value takes the long way.
+                const start = quick.start
+                if start == 0 return at
+                const opens = data[usize.From(start)]
+                if opens == 91 || opens == 123 {
+                    // An array or an inline table of plain values on this line.
+                    if self.named(data, table, quick.key, quick.hash) != 0 return at
+                    if u64.From(self.values[table].count) + 1 < indexed() {
+                        // Its values are written as they are read. When one of them is no
+                        // plain value, what was written is taken back and the long way reads
+                        // the line. A table that keeps an index of its keys cannot take a key
+                        // back, so it reads the line first.
+                        const kept = self.used
+                        const before = self.values[table]
+                        var end u64 = 0
+                        if opens == 91 {
+                            end = self.tryArray(data, table, quick.key, quick.hash, start, at)
+                        } else {
+                            end = self.tryInline(data, table, quick.key, quick.hash, start, at)
+                        }
+                        var next u64 = 0
+                        if end != 0 {
+                            next = lineAfter(data, end)
+                        }
+                        if next == 0 {
+                            self.used = kept
+                            self.values[table] = before
+                            const last = usize.From(before.last)
+                            if last > 0 {
+                                self.values[last].next = 0
+                            }
+                            return at
+                        }
+                        at = next
+                        self.values[table].tail = low(at)
+                        continue
+                    }
+                    var end u64 = 0
+                    if opens == 91 {
+                        end = plainArrayEnd(data, start)
+                    } else {
+                        end = plainInlineEnd(data, start)
+                    }
+                    if end == 0 return at
+                    const next = lineAfter(data, end)
+                    if next == 0 return at
+                    if opens == 91 {
+                        self.plainArray(data, table, quick.key, quick.hash, start, end, at)
+                    } else {
+                        self.plainInline(data, table, quick.key, quick.hash, start, end, at)
+                    }
+                    at = next
+                    self.values[table].tail = low(at)
+                    continue
+                }
+                if start + 5 > size || data[usize.From(start + 4)] != 45 return at
+                stamp = plainStamp(data, start)
+                if stamp.end == 0 return at
+                const next = lineAfter(data, stamp.end)
+                if next == 0 return at
+                if self.named(data, table, quick.key, quick.hash) != 0 return at
+                // A date that is none takes the long way, which says so.
+                const date = dates.NewDate(stamp.year, stamp.month, stamp.day) else {
+                    return at
+                }
+                const clock = dates.NewClock(stamp.hour, stamp.minute, stamp.second, 0) else {
+                    return at
+                }
+                const moment = u64.From(self.moments.Len())
+                self.moments.Push(dates.Combine(date, clock, stamp.offset))
+                const seven u64 = 7
+                discard self.push(table, true, quick.key, quick.hash,
+                    kindCode(.Stamp) | (seven << 16), moment, start, stamp.end, at)
+                at = next
+                self.values[table].tail = low(at)
+                continue
+            }
+            if self.named(data, table, quick.key, quick.hash) != 0 return at
+            const index = self.push(table, true, quick.key, quick.hash,
+                quick.kind | (quick.held << 16), quick.payload, quick.start, quick.end, at)
+            discard index
+            at = quick.next
+            self.values[table].tail = low(at)
+        }
+        at
+    }
+
+    // Adds the plain value that stands at a place, which plainElementEnd took, and returns the
+    // place after it.
+    fn plainElement(
+        &self,
+        data [u8],
+        parent usize,
+        named bool,
+        key u64,
+        hash u64,
+        at u64,
+        opening u64
+    ) u64 {
+        const first = data[usize.From(at)]
+        if first == 34 || first == 39 {
+            const quote = plainString(data, at)
+            const two u64 = 2
+            discard self.push(parent, named, key, hash, kindCode(.String) | (two << 16),
+                (at + 1) | (quote << 32), at, quote + 1, opening)
+            return quote + 1
+        }
+        if first == 116 || first == 102 {
+            const six u64 = 6
+            var end = at + 5
+            var truth u64 = 0
+            if first == 116 {
+                end = at + 4
+                truth = 1
+            }
+            discard self.push(parent, named, key, hash, kindCode(.Bool) | (six << 16), truth,
+                at, end, opening)
+            return end
+        }
+        const number = plainNumber(data, at)
+        if number.real {
+            const five u64 = 5
+            discard self.push(parent, named, key, hash, kindCode(.Float) | (five << 16),
+                math.Bits(number.fraction), at, number.end, opening)
+            return number.end
+        }
+        discard self.push(parent, named, key, hash,
+            kindCode(.Integer) | (wholeHeld(number.value) << 16), wholeSize(number.value), at,
+            number.end, opening)
+        number.end
+    }
+
+    // Adds the plain value that stands at a place and returns the place after it, or adds
+    // nothing and returns zero when no plain value stands there.
+    fn tryElement(
+        &self,
+        data [u8],
+        parent usize,
+        named bool,
+        key u64,
+        hash u64,
+        at u64,
+        opening u64
+    ) u64 {
+        const size = u64.From(len(data))
+        if at >= size return 0
+        const first = data[usize.From(at)]
+        if first == 34 || first == 39 {
+            const quote = plainString(data, at)
+            if quote == 0 return 0
+            const two u64 = 2
+            discard self.push(parent, named, key, hash, kindCode(.String) | (two << 16),
+                (at + 1) | (quote << 32), at, quote + 1, opening)
+            return quote + 1
+        }
+        if first == 116 || first == 102 {
+            const end = plainElementEnd(data, at)
+            if end == 0 return 0
+            const six u64 = 6
+            var truth u64 = 0
+            if first == 116 { truth = 1 }
+            discard self.push(parent, named, key, hash, kindCode(.Bool) | (six << 16), truth,
+                at, end, opening)
+            return end
+        }
+        const number = plainNumber(data, at)
+        if number.end == 0 return 0
+        if number.real {
+            const five u64 = 5
+            discard self.push(parent, named, key, hash, kindCode(.Float) | (five << 16),
+                math.Bits(number.fraction), at, number.end, opening)
+            return number.end
+        }
+        discard self.push(parent, named, key, hash,
+            kindCode(.Integer) | (wholeHeld(number.value) << 16), wholeSize(number.value), at,
+            number.end, opening)
+        number.end
+    }
+
+    // Reads an array on one line and adds it with its values for as long as they are plain.
+    // Returns the place after its closing bracket, or zero when a value needs the long way:
+    // the caller then takes back what was added.
+    fn tryArray(
+        &self,
+        data [u8],
+        parent usize,
+        key u64,
+        hash u64,
+        open u64,
+        opening u64
+    ) u64 {
+        const size = u64.From(len(data))
+        const index = self.addNode(parent, true, key, hash, .Array, .Closed, opening)
+        var at = blanksEnd(data, open + 1)
+        while at < size && data[usize.From(at)] != 93 {
+            const end = self.tryElement(data, index, false, 0, 0, at, 0)
+            if end == 0 return 0
+            at = blanksEnd(data, end)
+            if at >= size return 0
+            if data[usize.From(at)] == 44 {
+                at = blanksEnd(data, at + 1)
+                // A comma before the closing bracket takes the long way.
+                if at < size && data[usize.From(at)] == 93 return 0
+            } else {
+                if data[usize.From(at)] != 93 return 0
+            }
+        }
+        if at >= size return 0
+        self.close(index, open, at + 1)
+        at + 1
+    }
+
+    // Reads an inline table on one line and adds it with its keys and values for as long as
+    // the keys have no quotes and the values are plain. Returns the place after its closing
+    // brace, or zero when something needs the long way.
+    fn tryInline(
+        &self,
+        data [u8],
+        parent usize,
+        key u64,
+        hash u64,
+        open u64,
+        opening u64
+    ) u64 {
+        const size = u64.From(len(data))
+        const index = self.addNode(parent, true, key, hash, .Table, .Closed, opening)
+        var count u64 = 0
+        var at = blanksEnd(data, open + 1)
+        while at < size && data[usize.From(at)] != 125 {
+            const name = bareEnd(data, at)
+            if name == at || count == 8 return 0
+            count += 1
+            const word = at | (name << 32)
+            const mark = hashedPart(data, at, name)
+            // A key that is there already is for the long way to report.
+            if self.named(data, index, word, mark) != 0 return 0
+            const equals = blanksEnd(data, name)
+            if equals >= size || data[usize.From(equals)] != 61 return 0
+            const end = self.tryElement(data, index, true, word, mark,
+                blanksEnd(data, equals + 1), at)
+            if end == 0 return 0
+            at = blanksEnd(data, end)
+            if at >= size return 0
+            if data[usize.From(at)] == 44 {
+                at = blanksEnd(data, at + 1)
+                if at < size && data[usize.From(at)] == 125 return 0
+            } else {
+                if data[usize.From(at)] != 125 return 0
+            }
+        }
+        if at >= size return 0
+        self.close(index, open, at + 1)
+        at + 1
+    }
+
+    // Adds an array that plainArrayEnd took, with its values.
+    fn plainArray(
+        &self,
+        data [u8],
+        parent usize,
+        key u64,
+        hash u64,
+        open u64,
+        end u64,
+        opening u64
+    ) void {
+        const index = self.addNode(parent, true, key, hash, .Array, .Closed, opening)
+        var at = blanksEnd(data, open + 1)
+        while at + 1 < end {
+            at = blanksEnd(data, self.plainElement(data, index, false, 0, 0, at, 0))
+            if data[usize.From(at)] == 44 {
+                at = blanksEnd(data, at + 1)
+            }
+        }
+        self.close(index, open, end)
+    }
+
+    // Adds an inline table that plainInlineEnd took, with its keys and values.
+    fn plainInline(
+        &self,
+        data [u8],
+        parent usize,
+        key u64,
+        hash u64,
+        open u64,
+        end u64,
+        opening u64
+    ) void {
+        const index = self.addNode(parent, true, key, hash, .Table, .Closed, opening)
+        var at = blanksEnd(data, open + 1)
+        while at + 1 < end {
+            const name = bareEnd(data, at)
+            const value = blanksEnd(data, blanksEnd(data, name) + 1)
+            const after = self.plainElement(data, index, true, at | (name << 32),
+                hashedPart(data, at, name), value, at)
+            at = blanksEnd(data, after)
+            if data[usize.From(at)] == 44 {
+                at = blanksEnd(data, at + 1)
+            }
+        }
+        self.close(index, open, end)
+    }
+
+    // Keeps the index of a large table right after a key joined it.
+    fn joined(&self, parent usize, index usize) void {
+        const count = u64.From(self.values[parent].count)
+        if count == indexed() {
+            var child = usize.From(self.values[parent].first)
+            while child > 0 {
+                self.note(parent, child)
+                child = usize.From(self.values[child].next)
+            }
+        }
+        if count > indexed() {
+            self.note(parent, index)
+        }
+    }
+
+    fn addNamed(&self, parent usize, key u64, hash u64, $value entry) usize {
+        const index = self.add(parent, $value)
+        self.values[index].key = key
+        self.values[index].head = self.values[index].head | (hash << 32)
+        self.mark(parent, hash)
+        const count = u64.From(self.values[parent].count)
+        if count == indexed() {
+            var child = usize.From(self.values[parent].first)
+            while child > 0 {
+                self.note(parent, child)
+                child = usize.From(self.values[child].next)
+            }
+        }
+        if count > indexed() {
+            self.note(parent, index)
+        }
+        index
+    }
+
+    // Writes a key of a large table into the index.
+    fn note(&self, parent usize, child usize) void {
+        const mark = placed(parent, self.values[child].head >> 32)
+        if self.index.Has(mark) {
+            self.crowded = true
+            return
+        }
+        discard self.index.Set(mark, child)
+    }
+
+    // The value of a large table that the index gives for a hash, or zero.
+    fn hinted(self, parent usize, hash u64) usize {
+        const place = self.index.Find(placed(parent, hash)) else {
+            return 0
+        }
+        self.index[place]
+    }
+
+    fn named(self, source [u8], parent usize, key u64, hash u64) usize {
+        // Most keys are new, and their bit says so.
+        if !self.marked(parent, hash) return 0
+        self.search(source, parent, key, hash)
+    }
+
+    fn search(self, source [u8], parent usize, key u64, hash u64) usize {
+        if u64.From(self.values[parent].count) >= indexed() {
+            const found = self.hinted(parent, hash)
+            if found == 0 && !self.crowded return 0
+            if found != 0 && self.sameKey(source, found, key, hash) return found
+        }
+        var child = hashedChild(self.values, usize.From(self.values[parent].first), hash)
+        while child > 0 {
+            if self.sameKey(source, child, key, hash) return child
+            child = hashedChild(self.values, usize.From(self.values[child].next), hash)
+        }
+        0
+    }
+
+    // Finds the value of a table under a key that is given as a text.
+    fn namedText(self, source [u8], parent usize, key String) usize {
+        const hash = hashed(key)
+        if !self.marked(parent, hash) return 0
+        if u64.From(self.values[parent].count) >= indexed() {
+            const found = self.hinted(parent, hash)
+            if found == 0 && !self.crowded return 0
+            if found != 0 && self.keyIs(source, found, key, hash) return found
+        }
+        var child = hashedChild(self.values, usize.From(self.values[parent].first), hash)
+        while child > 0 {
+            if self.keyIs(source, child, key, hash) return child
+            child = hashedChild(self.values, usize.From(self.values[child].next), hash)
+        }
+        0
+    }
+
+    fn kind(self, index usize) Kind {
+        kindOf(self.values[index].head & 255)
+    }
+
+    fn origin(self, index usize) origin {
+        originOf((self.values[index].head >> 8) & 255)
+    }
+
+    fn parent(self, index usize) usize {
+        usize.From(self.values[index].parent)
+    }
+
+    fn next(self, index usize) usize {
+        usize.From(self.values[index].next)
+    }
+
+    fn first(self, index usize) usize {
+        usize.From(self.values[index].first)
+    }
+
+    fn last(self, index usize) usize {
+        usize.From(self.values[index].last)
+    }
+
+    fn count(self, index usize) usize {
+        usize.From(self.values[index].count)
+    }
+
+    // Returns where a value is written.
+    fn span(self, index usize) span {
+        span { start = u64.From(self.values[index].start) end = u64.From(self.values[index].end) }
+    }
+
+    fn opening(self, index usize) u64 {
+        u64.From(self.values[index].opening)
+    }
+
+    fn tail(self, index usize) u64 {
+        u64.From(self.values[index].tail)
+    }
+
+    fn key(self, source String, index usize) String {
+        self.nameText(source, self.values[index].key)
+    }
+
+    fn close(&self, index usize, start u64, end u64) void {
+        self.values[index].start = low(start)
+        self.values[index].end = low(end)
+    }
+
+    fn open(&self, index usize, start u64) void {
+        const head = self.values[index].head
+        self.values[index].head = (head & 18446744073709486335) | (originCode(.Header) << 8)
+        self.values[index].opening = low(start)
+    }
+
+    fn setTail(&self, index usize, end u64) void {
+        self.values[index].tail = low(end)
+    }
+
+    fn setOpening(&self, index usize, start u64) void {
+        self.values[index].opening = low(start)
+    }
+
+    fn item(self, parent usize, wanted usize) usize {
+        var at = self.first(parent)
+        var left = wanted
+        while at > 0 && left > 0 {
+            at = self.next(at)
+            left -= 1
+        }
+        at
+    }
+
+    // Returns the string a value is. A plain one is a part of the source.
+    fn text(self, source String, index usize) Option<String> {
+        const code = ((self.values[index].head >> 16) & 255)
+        const payload = self.values[index].payload
+        if code == 1 return .Some(text.Copy(self.texts[usize.From(payload)]))
+        if code != 2 return .None
+        const found = text.Slice(source, payload & 4294967295, payload >> 32) else {
+            return .None
+        }
+        .Some(found)
+    }
+
+    fn whole(self, index usize) Option<i64> {
+        const code = ((self.values[index].head >> 16) & 255)
+        const payload = self.values[index].payload
+        if code == 3 {
+            const found = i64.From(payload) else { return .None }
+            return .Some(found)
+        }
+        if code != 4 return .None
+        if payload == 9223372036854775808 return .Some(lowest())
+        const found = i64.From(payload) else { return .None }
+        .Some(opposite(found))
+    }
+
+    fn real(self, index usize) Option<f64> {
+        if ((self.values[index].head >> 16) & 255) != 5 return .None
+        .Some(math.FromBits(self.values[index].payload))
+    }
+
+    fn truth(self, index usize) Option<bool> {
+        if ((self.values[index].head >> 16) & 255) != 6 return .None
+        .Some(self.values[index].payload == 1)
+    }
+
+    fn moment(self, index usize) Option<dates.Stamp> {
+        if ((self.values[index].head >> 16) & 255) != 7 return .None
+        .Some(self.moments[usize.From(self.values[index].payload)])
+    }
+
+    fn wall(self, index usize) Option<Local> {
+        if ((self.values[index].head >> 16) & 255) != 8 return .None
+        .Some(self.walls[usize.From(self.values[index].payload)])
+    }
+}
+
+// What a row holds for a whole number: whether it is below zero, and how far from it.
+fn wholeHeld(value i64) u64 {
+    if value < 0 return 4
+    3
+}
+
+fn wholeSize(value i64) u64 {
+    if value == lowest() return 9223372036854775808
+    if value < 0 {
+        const size = u64.From(opposite(value)) else 0
+        return size
+    }
+    const size = u64.From(value) else 0
+    size
+}
+
+// The lowest whole number, which has no opposite.
+fn lowest() i64 {
+    const zero i64 = 0
+    zero - 9223372036854775807 - 1
+}
+
+fn opposite(value i64) i64 {
+    const zero i64 = 0
+    zero - value
+}
+
+struct span {
+    start u64
+    end u64
+}
+
+// The hash of the bytes of a key, in 32 bits.
+fn hashed(data [u8]) u64 {
+    hashedPart(data, 0, u64.From(len(data)))
+}
+
+// The first value from one on, along the values of a table, whose key has a hash. Zero when
+// there is none.
+fn hashedChild(values [row], from usize, hash u64) usize {
+    var child = from
+    while child > 0 {
+        if (values[child].head >> 32) == hash return child
+        child = usize.From(values[child].next)
+    }
+    0
+}
+
+fn hashedPart(data [u8], from u64, to u64) u64 {
+    bits.HashPart(data, from, to) & 4294967295
+}
+
+// Whether two parts of the source hold the same bytes.
+fn sameParts(data [u8], first u64, firstEnd u64, second u64, secondEnd u64) bool {
+    const size = firstEnd - first
+    if size != secondEnd - second return false
+    const limit = u64.From(len(data))
+    var index u64 = 0
+    while index < size {
+        const left = size - index
+        if first + index + 8 <= limit && second + index + 8 <= limit {
+            // Eight bytes at a time, and of the last word only those that belong to the parts.
+            var other = bits.ReadU64(data, usize.From(first + index)) ^
+                bits.ReadU64(data, usize.From(second + index))
+            if left < 8 {
+                const one u64 = 1
+                other = other & ((one << (left * 8)) - 1)
+            }
+            if other != 0 return false
+            index += 8
+        } else {
+            if data[usize.From(first + index)] != data[usize.From(second + index)] return false
+            index += 1
+        }
+    }
+    true
+}
+
+// Whether a part of the source holds the bytes of a text.
+fn partIs(data [u8], from u64, to u64, other [u8]) bool {
+    const size = to - from
+    if size != u64.From(len(other)) return false
+    var index u64 = 0
+    while index < size {
+        if data[usize.From(from + index)] != other[usize.From(index)] return false
+        index += 1
+    }
+    true
+}
+
+fn placed(parent usize, hash u64) u64 {
+    (u64.From(parent) << 32) | hash
+}
+
+// A tree for a source of so many bytes. The rows of its values are there from the start, and
+// the system gives them memory as they are written.
+fn newTree(size u64) tree {
+    var rows = usize.From(size) / 12 + 16
+    if rows > 1048576 {
+        rows = 1048576
+    }
+    var out = tree {
+        values = array.Dense<row>(rows, emptyRow())
+        used = 0
+        texts = array.New<String>()
+        moments = array.New<dates.Stamp>()
+        walls = array.New<Local>()
+        index = map.New<u64, usize>(map.Words())
+        crowded = false
+    }
+    discard out.add(0, newEntry(.Table, .Header))
+    out
+}
