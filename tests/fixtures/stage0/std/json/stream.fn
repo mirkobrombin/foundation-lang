@@ -1,0 +1,52 @@
+package std.json
+
+/// The functions that the generated serializers call, without a body, for the comparison with stage0.
+struct Writer {
+    handle u64
+
+    fn OpenObject(&self) void {}
+    fn CloseObject(&self) void {}
+    fn OpenArray(&self) void {}
+    fn CloseArray(&self) void {}
+    fn Key(&self, name String) void {}
+    fn Label(&self, encoded String) void {}
+    fn Text(&self, value String) void {}
+    fn Null(&self) void {}
+    fn Bool(&self, value bool) void {}
+    fn Signed(&self, value i64) void {}
+    fn Unsigned(&self, value u64) void {}
+    fn F64(&self, value f64) bool { false }
+    fn F32(&self, value f32) bool { false }
+    fn Number(&self, value String) bool { false }
+    fn Value(&self, value Value) bool { false }
+    fn Mark(self) WriterMark { WriterMark { length = 0 } }
+    fn Back(&self, mark WriterMark) void {}
+    fn Since(self, mark WriterMark) u64 { 0 }
+    fn Finish(&self) String { "" }
+}
+
+struct WriterMark {
+    length u64
+}
+
+fn NewWriter() Writer { Writer { handle = 0 } }
+
+struct Reader {
+    offset u64
+
+    fn OpenObject(&self, source String) bool { false }
+    fn NextKey(&self, source String) bool { false }
+    fn KeyIs(self, source String, name String) bool { false }
+    fn Failed(self) bool { false }
+    fn Text(&self, source String, &value String) bool { false }
+    fn Bool(&self, source String, &value bool) bool { false }
+    fn Null(&self, source String) bool { false }
+    fn Signed(&self, source String, &value i64) bool { false }
+    fn Number(&self, source String, &value String) bool { false }
+    fn Value(&self, source String, &value Value) bool { false }
+    fn Passed(self) usize { 0 }
+    fn Pass(&self, source String, since usize) bool { false }
+    fn End(&self, source String) bool { false }
+}
+
+fn NewReader() Reader { Reader { offset = 0 } }
