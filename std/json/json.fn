@@ -1338,30 +1338,55 @@ fn putArray(handle u64, before u8, array Array, depth u64, most u64) i32 {
 fn putObject(handle u64, before u8, object Object, depth u64, most u64) i32 {
     putSign(handle, before, 123)
     const count = object.fields.Len()
-    var at = object.first
-    // Most objects have their keys in order already.
-    var sorted = true
-    while at + 1 < count && sorted {
-        sorted = text.Compare(object.fields[at].key, object.fields[at + 1].key) <= 0
-        at += 1
+    const first = object.first
+    if count - first <= 16 {
+        // The places of a few fields need no list of their own.
+        var places [16]usize = [0; 16]
+        var at = first
+        while at < count {
+            var to = at - first
+            while to > 0 {
+                const before = places[to - 1]
+                if text.Compare(object.fields[first + before].key, object.fields[at].key) <= 0 break
+                places[to] = places[to - 1]
+                to -= 1
+            }
+            places[to] = at - first
+            at += 1
+        }
+        var sign u8 = 0
+        var next usize = 0
+        while next < count - first {
+            const place = first + places[next]
+            const status = putField(handle, sign, object, place, depth, most)
+            if status != 0 return status
+            sign = 44
+            next += 1
+        }
+        putSign(handle, 0, 125)
+        return 0
     }
-    var order = rows.New<usize>()
-    if !sorted {
-        order = keyOrder(object)
-    }
+    const order = keyOrder(object)
     var sign u8 = 0
-    at = object.first
-    while at < count {
-        var place = at
-        if !sorted { place = order[at - object.first] }
-        putText(handle, sign, object.fields[place].key, 58)
-        const status = putValue(handle, 0, object.fields[place].value, depth + 1, most)
+    for place in order {
+        const status = putField(handle, sign, object, place, depth, most)
         if status != 0 return status
         sign = 44
-        at += 1
     }
     putSign(handle, 0, 125)
     0
+}
+
+fn putField(
+    handle u64,
+    sign u8,
+    object Object,
+    place usize,
+    depth u64,
+    most u64
+) i32 {
+    putText(handle, sign, object.fields[place].key, 58)
+    putValue(handle, 0, object.fields[place].value, depth + 1, most)
 }
 
 // The places of the fields of an object in the order of their keys.
