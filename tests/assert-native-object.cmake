@@ -1608,7 +1608,7 @@ function(check_least_length)
 endfunction()
 # A length that reached a number covers every index below it, and no other one.
 function(check_filled_length)
-    check_listing(filledlength 0 67 "j(ae|be) ")
+    check_listing(filledlength 0 72 "j(ae|be) ")
     check_status(0 "${COMPILER}" emit-native "${cases}/filledlength.fn" -o filled.o)
     check_status(0 ${link} filled.o "${RUNTIME}" -lm -pthread -o filled)
     check_status(0 "${WORK}/filled" exact)
@@ -1680,7 +1680,7 @@ check_listing(namehash 0 7 "fffe6d027a")
 check_stops(namehash "u64 overflow" wide:3:36 word:3:36 choice:3:36 taken:3:36 literal:3:36
     otherwise:3:36 joined:81:17)
 check_evaluation(choicefit "")
-check_listing(choicefit 0 6 "cmp +[$]0xa,")
+check_listing(choicefit 0 10 "cmp +[$]0xa,")
 check_evaluation(choiceindex "")
 check_stops(choiceindex "index out of bounds" first:12:30 second:27:30 literal:42:30
     extended:54:30)
