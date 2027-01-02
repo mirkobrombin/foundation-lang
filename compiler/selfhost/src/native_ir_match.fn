@@ -336,20 +336,34 @@ fn irMatch(
             b.begin(missed)
         }
         const variants = order.len() / 2
-        if variants >= irSearchFrom() && routes.len() != 0 {
+        const table = !machine.arm && irDenseMatch(&order)
+        if (table || variants >= irSearchFrom()) && routes.len() != 0 {
             irReserveArms(&b, &function, &routes, &bodies, weight, share)
             const wild = routes.len() * 2 != order.len()
             if wild { missed = bodies.at(bodies.len() - 1) }
-            irSearchTag(&b, &order, &bodies, subject.tag, 0, variants, missed)
+            const search = irSearchSubject { value = subject.tag table = table }
+            irSearchMatch(&b, &order, &bodies, search, 0, variants, missed)
+        }
+    }
+    if settled && !machine.arm && routes.len() >= 6 {
+        match irOrderMatchNumbers(&function, &routes, &order, subject.tag.literal) {
+            Some(numbers): {
+                irReserveArms(&b, &function, &routes, &bodies, weight, share)
+                const search = irSearchNumbers(&b, subject.payload, numbers)
+                const other = bodies.at(bodies.len() - 1)
+                const variants = order.len() / 2
+                irSearchMatch(&b, &order, &bodies, search, 0, variants, other)
+            }
+            None: {}
         }
     }
     const placed = bodies.len() != 0
     var cursor u64 = 0
     while cursor < routes.len() && (placed || b.open) {
         var arm = firMatchArmAt(&routes, cursor)
-        if placed { b.begin(bodies.at(cursor)) }
         cursor += 1
         if settled && !arm.wildcard && arm.variant != subject.tag.literal continue
+        if placed { b.begin(bodies.at(cursor - 1)) }
         const open = arm.wildcard && !monomorphU64Present(arm.pattern) &&
             !monomorphU64Present(arm.guard)
         const cold = irDeparting(irDepartureOf(&function, arm.block), true)
@@ -371,15 +385,17 @@ fn irMatch(
         var payload = if arm.wildcard { invalidSemanticType() } else {
             firEnumPayloadType(&program, selection.type.declaration, arm.variant)
         }
-        match arm.pattern {
-            Some(id): {
-                const body = b.reserve(chosen, cold)
-                if !irMatchPattern(&b, &machine, &program, &function, id, &subject, body, next) {
-                    return false
+        if !placed {
+            match arm.pattern {
+                Some(id): {
+                    const body = b.reserve(chosen, cold)
+                    if !irMatchPattern(&b, &machine, &program, &function, id, &subject, body, next) {
+                        return false
+                    }
+                    b.begin(body)
                 }
-                b.begin(body)
+                None: {}
             }
-            None: {}
         }
         match arm.guard {
             Some(id): {
@@ -425,7 +441,7 @@ fn irMatch(
             subject.tag = irValue { literal = 1 - arm.variant }
         }
     }
-    if placed && routes.len() * 2 == order.len() { b.begin(missed) }
+    if placed && !settled && routes.len() * 2 == order.len() { b.begin(missed) }
     if b.open {
         const site = b.site(span, "invalid enum tag")
         b.emit(irInstruction { operation = .Panic site = site })

@@ -17,6 +17,8 @@ struct scannedTokens {
 
 struct scanner {
     source own bytes.Bytes
+    text String
+    validText bool
     codes byteTable
     length u64
     offset u64
@@ -52,9 +54,20 @@ fn scanBytes($source own bytes.Bytes, sourceID u64) own scanResult {
 
 fn scanTokens($source own bytes.Bytes, sourceID u64) own scannedTokens {
     const codes = byteTableOf(source)
+    var validText = true
+    const sourceText = match source.Text() {
+        Err(error): {
+            discard error
+            validText = false
+            ""
+        }
+        Ok(found): found
+    }
     const length = codes.length
     var state = own scanner {
         source = source
+        text = sourceText
+        validText = validText
         codes = codes
         length = length
         offset = 0
@@ -318,7 +331,7 @@ fn identifier(
     while isIdentifierPart(peek(state, 0)) {
         discard advance(&state)
     }
-    const value = slice(state.source, start.offset, state.offset)
+    const value = tokenText(state, start.offset, state.offset)
     token {
         kind = keywordKind(value)
         text = value
@@ -346,7 +359,7 @@ fn number(
         }
         return token {
             kind = .Integer
-            text = slice(state.source, start.offset, state.offset)
+            text = tokenText(state, start.offset, state.offset)
             span = spanFrom(state, start.offset, start.line, start.column)
             leadingSafetyProof = start.leadingSafetyProof
         }
@@ -379,7 +392,7 @@ fn number(
     }
     token {
         kind = kind
-        text = slice(state.source, start.offset, state.offset)
+        text = tokenText(state, start.offset, state.offset)
         span = spanFrom(state, start.offset, start.line, start.column)
         leadingSafetyProof = start.leadingSafetyProof
     }
@@ -468,6 +481,18 @@ fn textEnds(state scanner, margin u64) bool {
     quotesAt(state, 0) && state.column == margin
 }
 
+/// A text that can be copied straight from the source.
+fn plainTextEnd(state scanner, values bool) Option<u64> {
+    var end = state.offset
+    while end < state.length {
+        const byte = state.codes.at(end)
+        if byte == 34 return .Some(end)
+        if byte == 92 || byte == 0 || byte == 10 || (values && byte == 36) return .None
+        end += 1
+    }
+    .None
+}
+
 /// Read a text up to its end or up to the next value it holds.
 fn textToken(
     &state scanner,
@@ -476,6 +501,22 @@ fn textToken(
     values bool,
     margin u64
 ) token {
+    if margin == 0 && state.validText {
+        match plainTextEnd(state, values) {
+            Some(end): {
+                const value = slice(state.text, state.offset, end)
+                state.column += end - state.offset + 1
+                state.offset = end + 1
+                return token {
+                    kind = if continued { tokenKind.TextClose } else { .StringLiteral }
+                    text = value
+                    span = spanFrom(state, start.offset, start.line, start.column)
+                    leadingSafetyProof = start.leadingSafetyProof
+                }
+            }
+            None: {}
+        }
+    }
     var builder = newByteBuilder(state.length)
     var opened = false
     while !atEnd(state) && !textEnds(state, margin) {
@@ -824,18 +865,20 @@ fn byteAt(value bytes.Bytes, index u64) u64 {
     }
 }
 
-fn slice(value bytes.Bytes, start u64, end u64) String {
-    const part = match value.Slice(start, end) {
+fn tokenText(state scanner, start u64, end u64) String {
+    if state.validText return slice(state.text, start, end)
+    const raw = state.source.Slice(start, end) else {
+        panic("source boundary invariant failed")
+    }
+    const value = raw.Text() else { panic("source boundary invariant failed") }
+    value
+}
+
+fn slice(value String, start u64, end u64) String {
+    match text.Slice(value, start, end) {
         Err(error): {
             discard error
             panic("source boundary invariant failed")
-        }
-        Ok(part): part
-    }
-    match part.Text() {
-        Err(error): {
-            discard error
-            panic("source text invariant failed")
         }
         Ok(found): found
     }

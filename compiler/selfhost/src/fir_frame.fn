@@ -64,6 +64,7 @@ fn firFrameArithmetic(&operand semanticType, &checked bool) bool {
 fn firFrameTrivialValue(&program firProgram, &value semanticType) bool {
     if firFrameFreeType(&value) return true
     match value.kind {
+        Slice: true
         EnumValue: !cTypeRequiresDrop(&program, &value)
         StructValue: !cTypeRequiresDrop(&program, &value)
         _: false
@@ -155,6 +156,16 @@ fn firFrameLoanRead(&function firFunction, operandId u64) bool {
     operand.kind == .View || operand.kind == .Edit
 }
 
+fn firFrameFieldRead(
+    &program firProgram,
+    &function firFunction,
+    field firFieldExpression,
+    &member semanticType
+) bool {
+    var base = cExpressionTypeAt(&function, field.base)
+    !firProjectionRelease(firFieldAccess(&program, &function, field, &base, &member))
+}
+
 fn firFrameFreeExpression(
     &program firProgram,
     &function firFunction,
@@ -191,6 +202,7 @@ fn firFrameFreeExpression(
             Move(payload): { discard payload true }
             Local(payload): { discard payload true }
             Read(payload): { discard payload true }
+            Field(payload): firFrameFieldRead(&program, &function, payload, &valueType)
             Unary(payload): match payload.operation {
                 Dereference: firFrameLoanRead(&function, payload.operand)
                 _: false
@@ -205,7 +217,7 @@ fn firFrameFreeExpression(
         Boolean(payload): { discard payload true }
         Local(payload): { discard payload true }
         Read(payload): { discard payload true }
-        Field(payload): { discard payload true }
+        Field(payload): firFrameFieldRead(&program, &function, payload, &valueType)
         Conditional(payload): { discard payload true }
         EnumValue(payload): { discard payload true }
         StructValue(payload): { discard payload true }
@@ -220,6 +232,7 @@ fn firFrameFreeExpression(
             Not: true
             BitwiseNot: true
             Negate: firFrameFreeFloating(&valueType)
+            Sequence: payload.items != firTextElements()
             Dereference: firFrameRawRead(&function, payload.operand) ||
                 firFrameLoanRead(&function, payload.operand)
             _: false
@@ -335,7 +348,7 @@ fn firFrameFreeStatement(
         Assignment(payload): {
             var target = cExpressionTypeAt(&function, payload.target)
             match payload.operation {
-                Assign: firFrameFreeType(&target)
+                Assign: firFrameTrivialValue(&program, &target)
                 Add: {
                     if firProofOf(&function, payload.target).fits return true
                     if !allowGuarded { guardedOnly = true }

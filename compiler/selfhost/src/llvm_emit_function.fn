@@ -349,6 +349,13 @@ fn llvmFastTail(
         }
         Variable(_): {}
         Assignment(_): {}
+        LetElse(found): {
+            const conversion = match llvmCountExpression(&function, found.initializer) {
+                Call(call): match call.kind { NumericConversion: true _: false }
+                _: false
+            }
+            if !conversion return false
+        }
         // Putting a value into raw storage is a store.
         Expression(found): {
             const stores = match llvmCountExpression(&function, found.expression) {
@@ -888,6 +895,197 @@ fn llvmEmitPlacedWrapper(
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
+// Release runs on cold paths: forcing it into callers grows hot frames for no
+// gain, so those functions keep the cost model's own decision.
+fn llvmReleasesMemory(&program firProgram, &function firFunction) bool {
+    var expression u64 = 0
+    while expression < function.expressions.len() {
+        const item = cExpressionAt(&function, expression)
+        const firExpression { value type span } = item
+        discard type
+        discard span
+        match value {
+            Call(payload): {
+                if payload.kind == .Function && payload.function < program.functions.len() {
+                    const target = cFunctionAt(&program, payload.function)
+                    var release = false
+                    if target.packageName == "std.memory" {
+                        release = match copyFirStringOption(target.cSymbol) {
+                            Some(symbol): symbol == "foundation_runtime_memory_release"
+                            None: false
+                        }
+                    }
+                    if release return true
+                }
+            }
+            _: {}
+        }
+        expression += 1
+    }
+    false
+}
+
+fn llvmForwardedReturn(&value firStatementValue) Option<u64> {
+    match value {
+        ReturnValue(item): item.value
+        _: .None
+    }
+}
+
+fn llvmForwardedCall(&value firExpressionValue) Option<u64> {
+    match value {
+        Call(item): if cCallKindFunction(item.kind) { .Some(item.function) } else { .None }
+        _: .None
+    }
+}
+
+// Reads a forwarding wrapper without copying its body: one return of one direct call.
+fn llvmForwardingTarget(&function firFunction) Option<u64> {
+    if function.exported || function.closure || function.taskFunction || function.callback ||
+        function.variadic || function.sharedExport || function.sharedImport ||
+        function.sessionDefinition || function.sessionImport || function.diverges ||
+        function.typeParameterCount != 0 || function.returnType.kind == .Void ||
+        !function.hasBody || function.body >= function.blocks.len() {
+        return .None
+    }
+    var body = match function.blocks.take(function.body) {
+        None: panic("FIR block slot is empty")
+        Some(found): found
+    }
+    const count = body.statements.len()
+    var key u64 = 0
+    if count == 1 { key = body.statements.at(0) }
+    function.blocks.restore(function.body, $body)
+    if count != 1 || key >= function.statements.len() return .None
+    var statement = match function.statements.take(key) {
+        None: panic("FIR statement slot is empty")
+        Some(found): found
+    }
+    const returned = llvmForwardedReturn(&statement.value)
+    function.statements.restore(key, $statement)
+    const value = match returned {
+        None: { return .None }
+        Some(found): found
+    }
+    if value >= function.expressions.len() return .None
+    var expression = match function.expressions.take(value) {
+        None: panic("FIR expression slot is empty")
+        Some(found): found
+    }
+    const called = llvmForwardedCall(&expression.value)
+    function.expressions.restore(value, $expression)
+    called
+}
+
+fn llvmForwardingTargetAt(&program firProgram, id u64) Option<u64> {
+    var selected = match program.functions.take(id) {
+        None: panic("FIR function slot is empty")
+        Some(found): found
+    }
+    const target = llvmForwardingTarget(&selected)
+    program.functions.restore(id, $selected)
+    match target {
+        None: .None
+        Some(callee): {
+            if callee >= program.functions.len() || callee == program.main {
+                .None
+            } else {
+                .Some(callee)
+            }
+        }
+    }
+}
+
+// Marks only the inside of long forwarding chains; their ends keep their debug records.
+fn llvmMarkWrapperDebug(&module llvmModuleEmission, &program firProgram) void {
+    const threshold u64 = 8
+    const count = program.functions.len()
+    var wrapperCallee = newWordTable()
+    var callers = newWordTable()
+    var up = newWordTable()
+    var down = newWordTable()
+    var id u64 = 0
+    while id < count {
+        const target = llvmForwardingTargetAt(&program, id)
+        const stored u64 = match target {
+            None: 0
+            Some(callee): callee + 1
+        }
+        discard wrapperCallee.add(stored)
+        discard callers.add(0)
+        discard up.add(0)
+        discard down.add(0)
+        discard module.wrapperTrims.add(false)
+        id += 1
+    }
+    id = 0
+    while id < count {
+        const stored = wrapperCallee.at(id)
+        if stored != 0 {
+            const callee = stored - 1
+            if wrapperCallee.at(callee) != 0 { callers.raise(callee) }
+        }
+        id += 1
+    }
+    var order = newWordTable()
+    id = 0
+    while id < count {
+        if wrapperCallee.at(id) != 0 {
+            up.set(id, 1)
+            if callers.at(id) == 0 { discard order.add(id) }
+        }
+        id += 1
+    }
+    var head u64 = 0
+    while head < order.len() {
+        const current = order.at(head)
+        head += 1
+        const stored = wrapperCallee.at(current)
+        const callee = stored - 1
+        if wrapperCallee.at(callee) != 0 {
+            const currentUp = up.at(current)
+            const nextUp = if currentUp < threshold { currentUp + 1 } else { threshold }
+            if nextUp > up.at(callee) { up.set(callee, nextUp) }
+            const remaining = callers.at(callee) - 1
+            callers.set(callee, remaining)
+            if remaining == 0 { discard order.add(callee) }
+        }
+    }
+    var position = order.len()
+    while position > 0 {
+        position -= 1
+        const current = order.at(position)
+        const stored = wrapperCallee.at(current)
+        const callee = stored - 1
+        var length u64 = 1
+        if wrapperCallee.at(callee) != 0 {
+            const child = down.at(callee)
+            if child != 0 {
+                length = if child < threshold { child + 1 } else { threshold }
+            }
+        }
+        down.set(current, length)
+    }
+    id = 0
+    while id < count {
+        if wrapperCallee.at(id) != 0 {
+            const upValue = up.at(id)
+            const downValue = down.at(id)
+            if upValue >= 2 && downValue >= 2 &&
+                upValue + downValue - 1 >= threshold &&
+                (id >= program.shared.len() || !program.shared.at(id)) {
+                module.wrapperTrims.set(id, true)
+            }
+        }
+        id += 1
+    }
+}
+
+fn llvmTrimsWrapperDebug(&module llvmModuleEmission, id u64) bool {
+    module.trimWrapperDebug && id < module.wrapperTrims.len() &&
+        module.wrapperTrims.at(id)
+}
+
 fn llvmEmitFunctionBody(
     &module llvmModuleEmission,
     &program firProgram,
@@ -928,6 +1126,7 @@ fn llvmEmitFunctionBody(
     if fastSha {
         llvmEmitSha256Wrapper(&module, &program, &function, id)
     }
+    state.omitDebug = !ownerSlot && llvmTrimsWrapperDebug(&module, id)
     const attachment = llvmDebugBeginFunction(&module, &program, &function, &state, sourcePath)
     const policy = llvmFramePolicy(&module, &program, id)
     const guarded = !ownerSlot && !module.freestanding &&
@@ -939,7 +1138,15 @@ fn llvmEmitFunctionBody(
     const attributes = if shortDecodeFallback || fastSha { " noinline" } else {
         if llvmInlineArrayTransform(&function) || guarded {
             " alwaysinline"
-        } else { "" }
+        } else {
+            if module.shortByteOperations && !module.incremental &&
+                !function.exported && !function.sharedExport && !function.closure &&
+                !function.taskFunction && function.statements.len() <= 24 &&
+                function.expressions.len() <= 96 &&
+                !llvmReleasesMemory(&program, &function) {
+                " inlinehint"
+            } else { "" }
+        }
     }
     const nameSuffix = if shortDecodeFallback { ".owner_slot.normal" } else {
         if ownerSlot { ".owner_slot" } else {
@@ -1008,7 +1215,9 @@ fn llvmEmitFunctionBody(
         llvmPrepareOwnerReplacement(&program, &function, &state)
         llvmOpenListScopes(&builder, &module, &function, &state)
         state.meets = !ownerSlot && llvmMeets(&program, &function)
-        state.sharesFailure = state.placed && !state.checkedShellCell
+        const sharedEager = module.shortByteOperations && after == 0 &&
+            state.frameLocation != "" && !module.externalFrameCalls
+        state.sharesFailure = (state.placed || sharedEager) && !state.checkedShellCell
         const body = function.body
         const exits = llvmEmitBlock(&builder, &module, &program,
             &function, &state, body)
@@ -1226,6 +1435,9 @@ fn llvmEmitFunctions(
     &program firProgram,
     sourcePath String
 ) void {
+    if module.trimWrapperDebug {
+        llvmMarkWrapperDebug(&module, &program)
+    }
     llvmEmitClosureDrops(&module, &program)
     llvmEmitTaskSupport(&module, &program, sourcePath)
     var uses = cCollectFunctionValueUses(&program)
@@ -1320,6 +1532,7 @@ fn llvmEmitMainWrapper(
     const parameters = if acceptsArguments { "i32 %argc, ptr %argv" } else { "" }
     llvmWrite(&builder, "define i32 @main(" + parameters + ")" + attachment + " {\n")
     llvmBlock(&builder, &state, "entry")
+    llvmWatchStack(&builder, &module, &state)
     var call = "call i32 @" + llvmFunctionName(&program, mainFunction) + "("
     if acceptsArguments {
         const parameter = cU64At(&function.parameters, 0)
@@ -1373,6 +1586,7 @@ fn llvmEmitTestMainWrapper(
     const mainFunction = program.main
     var state = newLlvmFunctionEmission(mainFunction, 0)
     llvmBlock(&builder, &state, "entry")
+    llvmWatchStack(&builder, &module, &state)
     llvmInstruction(&builder, &state, "call void @" +
         llvmFunctionName(&program, mainFunction) + "()")
     llvmEmitLocalTeardown(&program, &builder, &module, &state)
@@ -1394,6 +1608,7 @@ fn llvmEmitTestSuiteMain(
     llvmWrite(&builder, "define i32 @main(i32 %argc, ptr %argv) {\n")
     var state = newLlvmFunctionEmission(cU64At(&entries, 0), 0)
     llvmBlock(&builder, &state, "entry")
+    llvmWatchStack(&builder, &module, &state)
     const selected = llvmNextBlock(&state, "test.selected")
     const unknown = llvmNextBlock(&state, "test.unknown")
     const done = llvmNextBlock(&state, "test.done")
@@ -1438,6 +1653,15 @@ fn llvmEmitTestSuiteMain(
     llvmInstruction(&builder, &state, "ret i32 0")
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+}
+
+fn llvmWatchStack(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission
+) void {
+    llvmRequireExternal(&module, "fdn_stack_watch", "void @fdn_stack_watch()")
+    llvmInstruction(&builder, &state, "call void @fdn_stack_watch()")
 }
 
 fn llvmEmitLocalTeardown(

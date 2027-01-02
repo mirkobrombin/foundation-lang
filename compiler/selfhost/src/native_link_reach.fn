@@ -1,0 +1,215 @@
+package foundation.compiler
+
+/// The sections of the runtime that the program reaches, and the ones it does not.
+struct linkReach {
+    // One word for each section, not zero when something reaches it.
+    marks wordTable = newWordTable()
+    // Object and section of what is reached and not read yet.
+    waiting wordTable = newWordTable()
+}
+
+/// Leave out the sections of archive members that nothing reaches. The program and its own objects
+/// keep everything, and so do constructors and the names that a library could ask for.
+fn linkDropUnreached(&link nativeLink) void {
+    const objects = link.objects.len() / linkObjectFields()
+    if link.archived >= objects return
+    var reach = linkReach { marks = zeroWords(link.sections.len() / linkSectionFields()) }
+    var object u64 = 0
+    while object < objects {
+        const first = link.objects.at(object * linkObjectFields() + 1)
+        const end = first + link.objects.at(object * linkObjectFields() + 2)
+        var section = first
+        while section < end {
+            const kind = link.sections.at(section * linkSectionFields() + 2)
+            const starts = kind == linkKindNumber(.Constructors) || kind == linkKindNumber(.Destructors)
+            if object < link.archived || starts { linkReachSection(&link, &reach, object, section) }
+            section += 1
+        }
+        object += 1
+    }
+    var id u64 = 0
+    while id < link.globals.len() / linkGlobalFields() {
+        if linkGlobal(&link, id, 3) >= 2 && linkGlobal(&link, id, 4) >= link.archived &&
+            linkExported(&link, id) {
+            linkReachGlobal(&link, &reach, id)
+        }
+        id += 1
+    }
+    var next u64 = 0
+    while next < reach.waiting.len() && !link.failed {
+        const owner = reach.waiting.at(next)
+        const section = reach.waiting.at(next + 1)
+        linkReachTargets(&link, &reach, owner, section)
+        next += 2
+    }
+    object = link.archived
+    while object < objects && !link.failed {
+        linkDropSections(&link, &reach, object)
+        object += 1
+    }
+}
+
+/// Note a section that the program loads. Descriptions of frames and debugging data name code
+/// without a use for it.
+fn linkReachSection(&link nativeLink, &reach linkReach, object u64, section u64) void {
+    const kind = link.sections.at(section * linkSectionFields() + 2)
+    if kind == 0 || kind == linkKindNumber(.Frames) || kind == linkKindNumber(.Debug) ||
+        reach.marks.at(section) != 0 return
+    reach.marks.set(section, 1)
+    discard reach.waiting.add(object)
+    discard reach.waiting.add(section)
+}
+
+fn linkReachGlobal(&link nativeLink, &reach linkReach, id u64) void {
+    const owner = linkGlobal(&link, id, 4)
+    const section = linkHalf(linkGlobal(&link, id, 5) + 6)
+    const at = owner * linkObjectFields()
+    if section == 0 || section >= link.objects.at(at + 2) return
+    const first = link.objects.at(at + 1)
+    linkReachSection(&link, &reach, owner, first + section)
+}
+
+fn linkReachTargets(&link nativeLink, &reach linkReach, object u64, section u64) void {
+    const relocations = link.sections.at(section * linkSectionFields() + 4)
+    const count = link.sections.at(section * linkSectionFields() + 5)
+    const at = object * linkObjectFields()
+    const first = link.objects.at(at + 1)
+    var i u64 = 0
+    while i < count {
+        const index = linkLong(relocations + i * 24 + 8) >> 32
+        i += 1
+        if index >= link.objects.at(at + 4) {
+            linkFail(&link)
+            return
+        }
+        const global = link.symbols.at(link.objects.at(at + 8) + index)
+        if global != 0 {
+            if linkGlobal(&link, global - 1, 3) >= 2 { linkReachGlobal(&link, &reach, global - 1) }
+            continue
+        }
+        const target = linkHalf(link.objects.at(at + 3) + index * 24 + 6)
+        if target == 0 || target >= link.objects.at(at + 2) continue
+        linkReachSection(&link, &reach, object, first + target)
+    }
+}
+
+/// Take the unreached sections of an object out of the program.
+fn linkDropSections(&link nativeLink, &reach linkReach, object u64) void {
+    const first = link.objects.at(object * linkObjectFields() + 1)
+    const end = first + link.objects.at(object * linkObjectFields() + 2)
+    var section = first
+    while section < end {
+        if link.sections.at(section * linkSectionFields() + 2) == linkKindNumber(.Frames) {
+            linkDropFrames(&link, &reach, object, section)
+        }
+        section += 1
+    }
+    section = first
+    while section < end {
+        const kind = link.sections.at(section * linkSectionFields() + 2)
+        const kept = reach.marks.at(section) != 0 || kind == linkKindNumber(.Frames) ||
+            kind == linkKindNumber(.Debug)
+        if !kept { link.sections.set(section * linkSectionFields() + 2, 0) }
+        section += 1
+    }
+}
+
+/// Whether the code that a frame describes stays. Its address is the only one in there.
+fn linkFrameStays(&link nativeLink, &reach linkReach, object u64, relocation u64) bool {
+    const at = object * linkObjectFields()
+    const index = linkLong(relocation + 8) >> 32
+    if index >= link.objects.at(at + 4) {
+        linkFail(&link)
+        return false
+    }
+    var owner = object
+    var symbol = link.objects.at(at + 3) + index * 24
+    const global = link.symbols.at(link.objects.at(at + 8) + index)
+    if global != 0 {
+        if linkGlobal(&link, global - 1, 3) < 2 return true
+        owner = linkGlobal(&link, global - 1, 4)
+        symbol = linkGlobal(&link, global - 1, 5)
+    }
+    const section = linkHalf(symbol + 6)
+    if section >= link.objects.at(owner * linkObjectFields() + 2) return true
+    reach.marks.at(link.objects.at(owner * linkObjectFields() + 1) + section) != 0
+}
+
+/// Close the gaps of the frames whose code goes. The member is a copy, so its bytes may move.
+fn linkDropFrames(&link nativeLink, &reach linkReach, object u64, section u64) void {
+    const at = section * linkSectionFields()
+    const start = link.sections.at(at)
+    const end = start + link.sections.at(at + 1)
+    const relocations = link.sections.at(at + 4)
+    const count = link.sections.at(at + 5)
+    // Old and new address of each common part.
+    var parts = newWordTable()
+    var entry = start
+    var place = start
+    var last = start
+    var relocation u64 = 0
+    var kept u64 = 0
+    while entry < end {
+        if end - entry < 16 || linkWord(entry) < 12 || linkWord(entry) > end - entry - 4 {
+            linkFail(&link)
+            return
+        }
+        const length = linkWord(entry) + 4
+        const common = linkWord(entry + 4)
+        const from = relocations + relocation * 24
+        const named = relocation < count && linkLong(from) < entry + length - start
+        // Anything but one address at the start of each frame is for a full linker.
+        if named != (common != 0) || named && linkLong(from) != entry + 8 - start {
+            linkFail(&link)
+            return
+        }
+        if named { relocation += 1 }
+        if !named || linkFrameStays(&link, &reach, object, from) {
+            if named {
+                var i u64 = 0
+                while i < parts.len() && parts.at(i) != entry + 4 - common { i += 2 }
+                if i == parts.len() {
+                    linkFail(&link)
+                    return
+                }
+                linkStoreWord(entry + 4, place + 4 - parts.at(i + 1))
+                linkStoreWord(from, place + 8 - start)
+                linkMoveBytes(relocations + kept * 24, from, 24)
+                kept += 1
+            } else {
+                discard parts.add(entry)
+                discard parts.add(place)
+            }
+            linkMoveBytes(place, entry, length)
+            last = place
+            place += length
+        }
+        entry += length
+    }
+    // The next table starts at a multiple of eight, and zeros do nothing in a frame.
+    if (place - start) % 8 != 0 {
+        linkStoreWord(last, linkWord(last) + 4)
+        linkStoreWord(place, 0)
+        place += 4
+    }
+    link.sections.set(at + 1, place - start)
+    link.sections.set(at + 5, kept)
+}
+
+fn linkStoreWord(address u64, value u64) void {
+    var i u64 = 0
+    while i < 4 {
+        linkStoreByte(address + i, value >> (i * 8))
+        i += 1
+    }
+}
+
+/// Move bytes to a lower address of the same block.
+fn linkMoveBytes(to u64, from u64, length u64) void {
+    if to == from return
+    var i u64 = 0
+    while i < length {
+        linkStoreByte(to + i, linkByte(from + i))
+        i += 1
+    }
+}

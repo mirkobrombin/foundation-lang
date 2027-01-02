@@ -59,10 +59,15 @@
 #elif !defined(_WIN32)
 #include <sched.h>
 #endif
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <errno.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__x86_64__) || defined(__aarch64__)
+#define FDN_STACK_WATCHED
+#include <signal.h>
+#include <ucontext.h>
+#endif
 #endif
 
 #if defined(__GLIBC__)
@@ -1265,9 +1270,32 @@ FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
     __builtin_trap();
 }
 #else
+#if defined(FDN_STACK_WATCHED) && defined(__GLIBC__)
+/* Defined with the stack watch below; a panic writes what stdout holds before its message. */
+static void fdn_stack_save_text(void);
+#endif
 FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
     const fdn_frame *frame;
     fdn_frame_walk walk;
+#if defined(FDN_STACK_WATCHED) && defined(__GLIBC__)
+    {
+        /* A closed pipe raises SIGPIPE, which would end the program by a signal instead of with
+           its exit code, so the save runs while SIGPIPE is ignored, and the disposition goes back
+           before the message is written. The bytes are cleared one by one so that the compiler
+           emits no library call. */
+        struct sigaction action;
+        struct sigaction previous;
+        volatile unsigned char *bytes = (volatile unsigned char *)&action;
+        for (size_t index = 0; index < sizeof action; ++index) {
+            bytes[index] = 0;
+        }
+        action.sa_handler = SIG_IGN;
+        if (sigaction(SIGPIPE, &action, &previous) == 0) {
+            fdn_stack_save_text();
+            (void)sigaction(SIGPIPE, &previous, NULL);
+        }
+    }
+#endif
     fputs("foundation panic: ", stderr);
     if (message.data == NULL) {
         fputs("panic", stderr);
@@ -1297,6 +1325,143 @@ FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
 #endif
     _Exit(EXIT_FAILURE);
 }
+#endif
+
+#if defined(FDN_STACK_WATCHED)
+enum {
+    /* The handler has a stack of its own, and no page of it is in use before. */
+    FDN_STACK_SPARE = 65536,
+    /* How far below the stack pointer code may reach before it moves the pointer. */
+    FDN_STACK_REACH = 65536,
+};
+
+static _Alignas(16) unsigned char fdn_stack_spare[FDN_STACK_SPARE];
+/* One that a thread left for the next. */
+static _Atomic(void *) fdn_stack_left;
+static bool fdn_stack_watched;
+static _Thread_local FDN_RUNTIME_TLS_MODEL uintptr_t fdn_stack_top;
+
+static void fdn_stack_write(int file, const char *data, size_t length) {
+    while (length != 0) {
+        const ssize_t count = write(file, data, length);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return;
+        data += count;
+        length -= (size_t)count;
+    }
+}
+
+/* Writes what stdout holds without a call into stdio, which may be what ran out of stack. What it
+   holds is whole at every instruction: a byte counts once it is in there, and as long as the write
+   did not happen. Another thread that is at work in there has the lock, and then the text stays. */
+static void fdn_stack_save_text(void) {
+#if defined(__GLIBC__)
+    for (int turn = 0; ftrylockfile(stdout) != 0; ++turn) {
+        if (turn == 100000) return;
+    }
+    if (stdout->_IO_write_ptr > stdout->_IO_write_base) {
+        fdn_stack_write(stdout->_fileno, stdout->_IO_write_base,
+                        (size_t)(stdout->_IO_write_ptr - stdout->_IO_write_base));
+    }
+#endif
+}
+
+/* No stack is larger, and a stack pointer further from where the thread began is broken. */
+#define FDN_STACK_LONGEST (UINT64_C(1) << 36)
+
+/* Whether the access failed because the stack ended: it was at the stack pointer, which went down
+   from where this thread began. Everything above the pointer is mapped, and below it the system
+   would have let the stack grow. */
+static bool fdn_stack_ended(const siginfo_t *info, const ucontext_t *state) {
+#if defined(__APPLE__) && defined(__x86_64__)
+    const uintptr_t code = (uintptr_t)state->uc_mcontext->__ss.__rip;
+    const uintptr_t stack = (uintptr_t)state->uc_mcontext->__ss.__rsp;
+#elif defined(__APPLE__)
+    const uintptr_t code = (uintptr_t)__darwin_arm_thread_state64_get_pc(state->uc_mcontext->__ss);
+    const uintptr_t stack = (uintptr_t)__darwin_arm_thread_state64_get_sp(state->uc_mcontext->__ss);
+#elif defined(__x86_64__)
+    const uintptr_t code = (uintptr_t)state->uc_mcontext.gregs[REG_RIP];
+    const uintptr_t stack = (uintptr_t)state->uc_mcontext.gregs[REG_RSP];
+#else
+    const uintptr_t code = (uintptr_t)state->uc_mcontext.pc;
+    const uintptr_t stack = (uintptr_t)state->uc_mcontext.sp;
+#endif
+    const uintptr_t at = (uintptr_t)info->si_addr;
+    const uintptr_t top = fdn_stack_top;
+    return info->si_code > 0 && at != code && at < top && stack < top &&
+        top - stack <= FDN_STACK_LONGEST && at + FDN_STACK_REACH >= stack;
+}
+
+static void fdn_stack_fault(int number, siginfo_t *info, void *context) {
+    static const char message[] = "foundation panic: stack is used up\n";
+    if (fdn_stack_ended(info, context)) {
+        fdn_stack_save_text();
+        fdn_stack_write(STDERR_FILENO, message, sizeof(message) - 1);
+        _Exit(EXIT_FAILURE);
+    }
+    /* Any other access happens again after this and ends the program as it would without us. */
+    const struct sigaction standard = {.sa_handler = SIG_DFL};
+    (void)sigaction(number, &standard, NULL);
+    if (info->si_code <= 0) {
+        /* Nothing would happen again after a signal that somebody sent. */
+        volatile uintptr_t nowhere = 0;
+        *(volatile unsigned char *)nowhere = 0;
+    }
+}
+
+static bool fdn_stack_handle(int number) {
+    struct sigaction previous;
+    struct sigaction watch = {.sa_flags = SA_SIGINFO | SA_ONSTACK};
+    watch.sa_sigaction = fdn_stack_fault;
+    if (sigaction(number, &watch, &previous) != 0) return false;
+    if ((previous.sa_flags & SA_SIGINFO) == 0 && previous.sa_handler == SIG_DFL) return true;
+    /* A sanitizer or a library was first. */
+    (void)sigaction(number, &previous, NULL);
+    return false;
+}
+
+static void fdn_stack_lend(void *spare) {
+    const stack_t own = {.ss_sp = spare, .ss_size = FDN_STACK_SPARE};
+    stack_t previous;
+    fdn_stack_top = (uintptr_t)__builtin_frame_address(0);
+    if (sigaltstack(&own, &previous) == 0 && (previous.ss_flags & SS_DISABLE) == 0) {
+        (void)sigaltstack(&previous, NULL);
+    }
+}
+
+void fdn_stack_watch(void) {
+    fdn_stack_watched = fdn_stack_handle(SIGSEGV);
+#if defined(__APPLE__)
+    fdn_stack_watched = fdn_stack_handle(SIGBUS) || fdn_stack_watched;
+#endif
+    if (fdn_stack_watched) fdn_stack_lend(fdn_stack_spare);
+}
+
+void *fdn_stack_thread_enter(void) {
+    if (!fdn_stack_watched) return NULL;
+    void *spare = atomic_exchange_explicit(&fdn_stack_left, NULL, memory_order_acquire);
+    if (spare == NULL) {
+        spare = mmap(NULL, FDN_STACK_SPARE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (spare == MAP_FAILED) return NULL;
+    }
+    fdn_stack_lend(spare);
+    return spare;
+}
+
+void fdn_stack_thread_leave(void *spare) {
+    if (spare == NULL) return;
+    const stack_t none = {.ss_flags = SS_DISABLE, .ss_size = FDN_STACK_SPARE};
+    stack_t current;
+    if (sigaltstack(NULL, &current) == 0 && current.ss_sp == spare) (void)sigaltstack(&none, NULL);
+    spare = atomic_exchange_explicit(&fdn_stack_left, spare, memory_order_acq_rel);
+    if (spare != NULL) (void)munmap(spare, FDN_STACK_SPARE);
+}
+#else
+void fdn_stack_watch(void) {}
+#if !defined(FOUNDATION_FREESTANDING)
+void *fdn_stack_thread_enter(void) { return NULL; }
+void fdn_stack_thread_leave(void *spare) { (void)spare; }
+#endif
 #endif
 
 FDN_PANIC_PATH _Noreturn void fdn_panic_cstr(const char *message) {
@@ -1866,7 +2031,7 @@ static fdn_field_spare fdn_field_spares[FDN_FIELD_CLASSES];
 static fdn_field_rest_spare fdn_field_rest_spares[FDN_FIELD_CLASSES];
 static _Thread_local FDN_RUNTIME_TLS_MODEL fdn_field_run fdn_field_runs[FDN_FIELD_CLASSES];
 
-static bool fdn_runtime_is_permanent(const void *symbol);
+static bool fdn_blocks_may_stay(void);
 FDN_COLD_PATH static bool fdn_memory_cache_register(void);
 
 static FDN_ALWAYS_INLINE bool fdn_field_holds(const void *value) {
@@ -1908,9 +2073,7 @@ static void fdn_field_show(uintptr_t base, uintptr_t end) {
 static void fdn_field_open(void) {
     /* A program that looks for misused memory has to see every block, and the range of an object
        that the process unloads would stay behind. */
-    if (dlsym(RTLD_DEFAULT, "__asan_init") != NULL || !fdn_runtime_is_permanent(&fdn_field_once)) {
-        return;
-    }
+    if (!fdn_blocks_may_stay()) return;
     const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
     void *kinds = mmap(NULL, FDN_FIELD_BYTES >> FDN_FIELD_RUN_SHIFT, PROT_READ | PROT_WRITE, flags,
                        -1, 0);
@@ -2245,22 +2408,50 @@ static bool fdn_runtime_stays_loaded(const struct link_map *map) {
     return false;
 }
 
-/* A destructor registered by an unloadable shared object could outlive its code. */
-static bool fdn_runtime_is_permanent(const void *symbol) {
-    void *process = dlopen(NULL, RTLD_LAZY);
-    if (process == NULL) return false;
-    struct link_map *process_map = NULL;
-    void *runtime_map = NULL;
-    Dl_info info;
-    const bool permanent = dlinfo(process, RTLD_DI_LINKMAP, &process_map) == 0 &&
-        dladdr1(symbol, &info, &runtime_map, RTLD_DL_LINKMAP) != 0 &&
-        (process_map == runtime_map || fdn_runtime_stays_loaded(runtime_map));
-    dlclose(process);
-    return permanent;
+/* The loader lists the program itself before every other object. */
+static int fdn_runtime_in_program(struct dl_phdr_info *program, size_t size, void *result) {
+    const uintptr_t at = (uintptr_t)&fdn_byte_cache_key;
+    (void)size;
+    for (size_t index = 0; index < program->dlpi_phnum; ++index) {
+        const ElfW(Phdr) *part = &program->dlpi_phdr[index];
+        if (part->p_type == PT_LOAD &&
+            at - (uintptr_t)(program->dlpi_addr + part->p_vaddr) < part->p_memsz) {
+            *(bool *)result = true;
+        }
+    }
+    return 1;
 }
 
+static pthread_once_t fdn_runtime_once = PTHREAD_ONCE_INIT;
+static bool fdn_runtime_permanent;
+static bool fdn_runtime_watched;
+
+static void fdn_runtime_look(void) {
+    Dl_info info;
+    void *map = NULL;
+    (void)dl_iterate_phdr(fdn_runtime_in_program, &fdn_runtime_permanent);
+    if (!fdn_runtime_permanent) {
+        fdn_runtime_permanent =
+            dladdr1(&fdn_byte_cache_key, &info, &map, RTLD_DL_LINKMAP) != 0 &&
+            fdn_runtime_stays_loaded(map);
+    }
+    fdn_runtime_watched = dlsym(RTLD_DEFAULT, "__asan_init") != NULL;
+}
+
+/* A destructor registered by an unloadable shared object could outlive its code. */
+static bool fdn_runtime_is_permanent(void) {
+    return pthread_once(&fdn_runtime_once, fdn_runtime_look) == 0 && fdn_runtime_permanent;
+}
+
+#if defined(FDN_MEMORY_THREAD_CACHE)
+/* A program that looks for misused memory has to see every block. */
+static bool fdn_blocks_may_stay(void) {
+    return fdn_runtime_is_permanent() && !fdn_runtime_watched;
+}
+#endif
+
 static void fdn_byte_cache_init(void) {
-    fdn_byte_cache_available = fdn_runtime_is_permanent(&fdn_byte_cache_key) &&
+    fdn_byte_cache_available = fdn_runtime_is_permanent() &&
         pthread_key_create(&fdn_byte_cache_key, fdn_byte_cache_destroy) == 0;
 }
 
@@ -2428,8 +2619,7 @@ static void fdn_memory_cache_destroy(void *context) {
 
 static void fdn_memory_cache_init(void) {
     /* A program that looks for misused memory has to see every release. */
-    fdn_memory_cache_available = dlsym(RTLD_DEFAULT, "__asan_init") == NULL &&
-        fdn_runtime_is_permanent(&fdn_memory_cache_key) &&
+    fdn_memory_cache_available = fdn_blocks_may_stay() &&
         pthread_key_create(&fdn_memory_cache_key, fdn_memory_cache_destroy) == 0;
 }
 

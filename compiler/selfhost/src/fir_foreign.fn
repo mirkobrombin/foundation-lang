@@ -45,6 +45,19 @@ fn firRuntimeImport(&function firFunction) bool {
     }
 }
 
+/// The function of the runtime that waits for a blocking call. Only the reads of standard input may
+/// run on the thread that waits: they go on after a signal and never enter the program, while other
+/// native code can notice which thread it is on.
+fn firBlockingPoll(&program firProgram, id u64) String {
+    const callee = program.functions.take(id) else { panic("FIR function slot is empty") }
+    const ours = match copyFirStringOption(callee.cSymbol) {
+        Some(symbol): !callee.hasBody && text.StartsWith(symbol, "foundation_runtime_io_read_stdin_")
+        None: false
+    }
+    program.functions.restore(id, $callee)
+    "fdn_blocking_poll_own" if ours else "fdn_blocking_poll"
+}
+
 /// Whether functions that nobody sees here can be called as values: those of C, and those that
 /// come from another library.
 fn firMeetsStrangers(&function firFunction) bool {

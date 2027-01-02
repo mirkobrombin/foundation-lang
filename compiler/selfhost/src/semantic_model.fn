@@ -455,120 +455,93 @@ fn newSemanticContract() semanticContract {
     }
 }
 
-struct semanticCell<T> {
-    value Option<T>
-}
-
-struct semanticPage<T> {
-    cells [16]Option<own semanticCell<T>>
-    taken [16]bool
-}
-
+/// Empty slots cost one word. A nonzero index names a value, and the low bit
+/// marks a slot that has been taken, including a slot that held nothing.
 struct semanticSlots<T> {
-    pages own arena<own semanticPage<T>>
-    length u64
+    slots wordTable = newWordTable()
+    values arena<T> = emptyArena<T>()
+    free wordTable = newWordTable()
 
     fn len(self) u64 {
-        self.length
+        self.slots.len()
     }
 
     fn extend(&self, length u64) void {
-        if length <= self.length return
-        while self.pages.len() <= (length - 1) / 16 {
-            discard self.pages.add(own semanticPage<T> {
-                cells = [
-                    .None, .None, .None, .None, .None, .None, .None, .None,
-                    .None, .None, .None, .None, .None, .None, .None, .None
-                ]
-                taken = [
-                    false, false, false, false, false, false, false, false,
-                    false, false, false, false, false, false, false, false
-                ]
-            })
-        }
-        self.length = length
+        const previous = self.slots.len()
+        if length > previous { discard self.slots.extend(length - previous) }
+    }
+
+    fn hasValue(&self, id u64) Option<bool> {
+        if id >= self.slots.len() return .None
+        const slot = self.slots.at(id)
+        if (slot & 1) != 0 return .None
+        .Some(slot != 0)
     }
 
     fn take(&self, id u64) Option<Option<T>> {
-        if id >= self.length return .None
-        const slot = usize.From(id % 16)
-        const selected = match self.pages.take(id / 16) {
-            None: panic("missing semantic page")
-            Some(found): found
-        }
-        var page = selected
-        if page.taken[slot] {
-            self.pages.restore(id / 16, $page)
-            return .None
-        }
-        page.taken[slot] = true
-        var result Option<T> = .None
-        const previous = replace page.cells[slot] with .None
-        match previous {
-            None: {}
-            Some(found): {
-                var cell = found
-                result = replace cell.value with .None
-                page.cells[slot] = .Some(cell)
-            }
-        }
-        self.pages.restore(id / 16, $page)
-        .Some(result)
+        if id >= self.slots.len() return .None
+        const slot = self.slots.at(id)
+        if (slot & 1) != 0 return .None
+        self.slots.set(id, slot | 1)
+        if slot == 0 return .Some(.None)
+        const value = self.values.take((slot >> 1) - 1) else { panic("missing semantic value") }
+        .Some(.Some(value))
     }
 
     fn restore(&self, id u64, $value Option<T>) void {
-        if id >= self.length { panic("semantic slot out of bounds") }
-        const slot = usize.From(id % 16)
-        const selected = match self.pages.take(id / 16) {
-            None: panic("missing semantic page")
-            Some(found): found
-        }
-        var page = selected
-        if !page.taken[slot] { panic("occupied semantic slot") }
-        page.taken[slot] = false
-        const previous = replace page.cells[slot] with .None
-        match previous {
+        if id >= self.slots.len() { panic("semantic slot out of bounds") }
+        const slot = self.slots.at(id)
+        if (slot & 1) == 0 { panic("occupied semantic slot") }
+        const previous = slot >> 1
+        match value {
             None: {
-                match value {
-                    None: {}
-                    Some(item): {
-                        page.cells[slot] = .Some(own semanticCell<T> { value = .Some(item) })
+                if previous != 0 { discard self.free.add(previous - 1) }
+                self.slots.set(id, 0)
+            }
+            Some(item): {
+                var place u64 = 0
+                if previous != 0 {
+                    place = previous - 1
+                    self.values.restore(place, $item)
+                } else {
+                    if self.free.len() == 0 { place = self.values.add($item) } else {
+                        const last = self.free.len() - 1
+                        place = self.free.at(last)
+                        self.free.shrink(last)
+                        self.values.restore(place, $item)
                     }
                 }
-            }
-            Some(found): {
-                var cell = found
-                cell.value = value
-                page.cells[slot] = .Some(cell)
+                self.slots.set(id, (place + 1) << 1)
             }
         }
-        self.pages.restore(id / 16, $page)
     }
 
     fn truncate(&self, length u64) void {
-        if length >= self.length return
-        self.pages.truncate((length + 15) / 16)
-        if length % 16 != 0 {
-            const selected = match self.pages.take(length / 16) {
-                None: panic("missing semantic page")
-                Some(found): found
-            }
-            var page = selected
-            var index = length % 16
-            while index < 16 {
-                const slot = usize.From(index)
-                page.cells[slot] = .None
-                page.taken[slot] = false
-                index += 1
-            }
-            self.pages.restore(length / 16, $page)
+        if length >= self.slots.len() return
+        if length == 0 {
+            self.slots.clear()
+            self.values.clear()
+            self.free.clear()
+            return
         }
-        self.length = length
+        var id = self.slots.len()
+        while id > length {
+            id -= 1
+            const slot = self.slots.at(id)
+            if slot < 2 continue
+            const place = (slot >> 1) - 1
+            if (slot & 1) == 0 {
+                const previous = self.values.take(place) else { panic("missing semantic value") }
+                discard previous
+            }
+            discard self.free.add(place)
+        }
+        self.slots.shrink(length)
     }
 }
 
 fn newSemanticSlots<T>() own semanticSlots<T> {
-    own semanticSlots<T> { pages = newArena<own semanticPage<T>>() length = 0 }
+    own semanticSlots<T> {}
 }
 
 fn setSemanticSlot<T>(&slots semanticSlots<T>, id u64, $value Option<T>) void {

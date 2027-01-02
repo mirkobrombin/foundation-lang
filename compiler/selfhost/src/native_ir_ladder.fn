@@ -88,7 +88,7 @@ fn irClimbOn(
     }
     if first < pivot {
         const end = if last < pivot { last } else { pivot - 1 }
-        irRung(&climb, high, first, end)
+        irClimbTo(&unit, &entries, &climb, high, first, end)
     }
     if first <= pivot && pivot <= last { irRung(&climb, low, pivot, pivot) }
     if last > pivot {
@@ -125,7 +125,8 @@ fn irRung(&climb irClimb, id u64, first u64, last u64) void {
         climb.failed = true
         return
     }
-    if count != 0 && climb.rungs.at(count - 1) == id {
+    if count != 0 && climb.rungs.at(count - 1) == id &&
+        climb.rungs.at(count - 2) == first - 1 {
         climb.rungs.set(count - 2, last)
         return
     }
@@ -208,57 +209,44 @@ fn irFindLadders(&unit irUnit) irLadders {
     ladders
 }
 
-/// Let the comparisons of the trees that get no table be like all others.
-fn irLeaveLadders(&unit irUnit) void {
-    var ladders = irSeekLadders(&unit)
-    const none = ladders.rows.len() == 0
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        if block.end == block.start continue
-        if !none && (ladders.blocks.at(id) != 0 || ladders.gone.at(id) != 0) continue
-        var item = irReadInstruction(&unit, block.end - 1)
-        if !irAsksLadder(item) continue
-        item.signed = false
-        unit.instructions.set(block.end - 1, item)
-    }
-}
-
 /// Write down the table of a tree if it is large enough and has few holes.
 fn irLayTable(&ladders irLadders, &climb irClimb, id u64) bool {
     const rungs = climb.rungs.len() / 3
     if rungs < 6 return false
-    const other = climb.rungs.at(rungs * 3 - 1)
-    var from u64 = 0
-    if climb.rungs.at(2) == other { from = 1 }
-    // The way through a table takes as long as finding one of five blocks.
-    var i u64 = 0
+    const last = (rungs - 1) * 3
+    // At least one edge of the comparison domain must lead to the default.
+    const lower = climb.rungs.at(1)
+    const upper = climb.rungs.at(last + 1) - climb.rungs.at(last)
+    const other = if lower > upper { climb.rungs.at(2) } else { climb.rungs.at(last + 2) }
+    const from u64 = if climb.rungs.at(2) == other { 3 } else { 0 }
+    const until = if climb.rungs.at(last + 2) == other { last } else { last + 3 }
+    if from >= until return false
+    var i = from
     var ways u64 = 0
-    while i < rungs {
-        if climb.rungs.at(i * 3 + 2) != other { ways += 1 }
-        i += 1
+    while i < until {
+        if climb.rungs.at(i + 2) != other { ways += 1 }
+        i += 3
     }
-    if ways < 5 return false
-    const base = climb.rungs.at(from * 3)
-    const span = climb.rungs.at(rungs * 3 - 3) - base
-    if span > rungs * 8 || base > 0x7fffffff return false
+    const base = climb.rungs.at(from)
+    const span = climb.rungs.at(until - 2) - base
+    if ways < 5 || span >= ways * 2 return false
     const start = ladders.targets.len()
     i = from
-    while i + 1 < rungs {
-        const block = climb.rungs.at(i * 3 + 2)
-        var number = climb.rungs.at(i * 3)
-        while number <= climb.rungs.at(i * 3 + 1) {
+    while i < until {
+        const block = climb.rungs.at(i + 2)
+        var number = climb.rungs.at(i)
+        const end = climb.rungs.at(i + 1)
+        while true {
             discard ladders.targets.add(block)
+            if number == end break
             number += 1
         }
-        i += 1
+        i += 3
     }
     const row = ladders.rows.add(climb.register) / 6
     discard ladders.rows.add(if climb.wide { 1 } else { 0 })
     discard ladders.rows.add(base)
-    discard ladders.rows.add(span)
+    discard ladders.rows.add(span + 1)
     discard ladders.rows.add(other)
     discard ladders.rows.add(start)
     ladders.blocks.set(id, row + 1)
@@ -273,22 +261,28 @@ fn irWriteLadder(&w irWriter, &machine nativeMachine, row u64) void {
     const count = w.ladders.rows.at(row * 6 + 3)
     const other = w.ladders.rows.at(row * 6 + 4)
     const source = irSource(&w, &machine, register, 0)
-    if base != 0 && source != 0 {
+    const displacement = irOpposite(base)
+    if base != 0 && source != 0 && irFitsImmediate(displacement, true) {
         irMemoryOperand(&machine, wide, false, 0x8d, 1, 0,
-            irLocation { base = source displacement = irOpposite(base) })
-    }
-    // mov eax, source, which also clears the upper half of a narrow number
-    if base == 0 && (source != 0 || !wide) {
+            irLocation { base = source displacement = displacement })
+    } else {
         const prefix u64 = if source >= 8 { 0x44 } else { 0x40 }
         const full = prefix | (if wide { 8 } else { 0 })
-        if full != 0x40 { x64(&machine, full, 1) }
-        x64(&machine, 0xc089 | (source % 8 << 11), 2)
-    }
-    // sub eax, base; cmp eax, count - 1; ja
-    if base != 0 && source == 0 {
-        if wide { x64(&machine, 0x48, 1) }
-        x64(&machine, 0x2d, 1)
-        x64(&machine, base, 4)
+        if source != 0 || !wide {
+            if full != 0x40 { x64(&machine, full, 1) }
+            x64(&machine, 0xc089 | (source % 8 << 11), 2)
+        }
+        if base != 0 {
+            if irFitsImmediate(base, wide) {
+                if wide { x64(&machine, 0x48, 1) }
+                x64(&machine, 0x2d, 1)
+                x64(&machine, irLow(base), 4)
+            } else {
+                x64(&machine, 0xb948, 2)
+                x64(&machine, base, 8)
+                x64(&machine, 0xc82948, 3)
+            }
+        }
     }
     if wide { x64(&machine, 0x48, 1) }
     x64(&machine, 0x3d, 1)
@@ -311,7 +305,6 @@ fn irWriteTables(&w irWriter, &machine nativeMachine) void {
         const at = w.ladders.places.at(i)
         const row = w.ladders.places.at(i + 1)
         i += 2
-        while machine.stream.len() % 4 != 0 { x64(&machine, 0xcc, 1) }
         const start = machine.stream.len()
         x64Relative(&machine, at, start)
         const count = w.ladders.rows.at(row * 6 + 3)

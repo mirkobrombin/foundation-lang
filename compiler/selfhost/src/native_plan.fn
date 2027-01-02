@@ -324,9 +324,9 @@ fn nativeReadPlans(directory String, name String, &plans nativePlans) u64 {
     const expected = nativeUnitChecksum(name, payload) else { return 0 }
     if stored != expected return 0
     var reader = nativeUnitReader { limit = length - 64 }
-    const magic = reader.word(payload) else { return 0 }
+    const magic = reader.wordBytes(payload) else { return 0 }
     if magic != nativePlansMagic() return 0
-    const count = reader.word(payload) else { return 0 }
+    const count = reader.wordBytes(payload) else { return 0 }
     var i u64 = 0
     while i < count {
         const plan = nativeReadPlan(&reader, payload) else { return 0 }
@@ -339,8 +339,8 @@ fn nativeReadPlans(directory String, name String, &plans nativePlans) u64 {
 }
 
 fn nativeReadPlan(&reader nativeUnitReader, data bytes.Bytes) Option<nativePlan> {
-    const key = reader.string(data) else { return .None }
-    const body = reader.blob(data) else { return .None }
+    const key = reader.stringBytes(data) else { return .None }
+    const body = reader.blobBytes(data) else { return .None }
     .Some(nativePlan { key = key body = body })
 }
 
@@ -458,18 +458,23 @@ fn nativeJoinPlan(
     &target nativeCallTarget
 ) bool {
     const length = plan.body.Len() else { return false }
+    const body = byteTableOf(plan.body)
     var reader = nativeUnitReader { limit = length }
-    const payload = reader.blob(plan.body) else { return false }
-    const noted = reader.numbers(plan.body) else { return false }
+    const payloadLength = reader.word(body) else { return false }
+    if payloadLength > length - reader.cursor return false
+    const payloadStart = reader.cursor
+    reader.cursor += payloadLength
+    const noted = reader.numbers(body) else { return false }
     var spots = noted
-    const decoded = nativeDecodeUnit(payload, &keys, machine.arm) else { return false }
+    const decoded = nativeDecodeUnitAt(body, payloadStart, payloadLength, &keys, machine.arm)
+    else { return false }
     var unit = decoded
     if unit.factory != function.taskFunction ||
         !nativeLinesFit(machine.arm, &unit.sites, function.sourceSpan.line) return false
     var functions = newWordTable()
     var i u64 = 0
     while i * 3 < spots.len() {
-        const name = reader.string(plan.body) else { return false }
+        const name = reader.string(body) else { return false }
         var function u64 = 0
         if name != "" {
             const number = keys.functions.resolve(name) else { return false }

@@ -1,167 +1,110 @@
 package foundation.compiler
 
-fn arenaFailure(message String) never {
-    panic(message)
+import std.memory
+
+struct arenaCell<T> {
+    value T
+    occupied bool
 }
 
-/// Sixteen pages, and the nodes for the pages after them. The last digit of a
-/// key selects the entry, and the rest is the key one level below.
-struct arenaNode<T> {
-    pages [16]Option<own arenaPage<T>>
-    below [16]Option<own arenaNode<T>>
-
-    /// Put a page in its place and return what was there.
-    fn exchange(&self, key u64, $page Option<own arenaPage<T>>) Option<own arenaPage<T>> {
-        const slot = usize.From(key % 16)
-        if key < 16 return replace self.pages[slot] with page
-        var child = match replace self.below[slot] with .None {
-            Some(found): found
-            None: newArenaNode<T>()
-        }
-        const previous = child.exchange(key / 16 - 1, $page)
-        self.below[slot] = .Some(child)
-        previous
-    }
-}
-
-struct arenaPage<T> {
-    values [8]Option<T>
-}
-
+/// Indexed values share one allocation. An empty slot has no initialized value.
 struct arena<T> {
-    root Option<own arenaPage<T>>
-    length u64
-    current u64 = 0
-    // Every page but the current one.
-    pages Option<own arenaNode<T>> = .None
+    cells *arenaCell<T>
+    length u64 = 0
+    capacity u64 = 0
 
     fn len(self) u64 {
         self.length
     }
 
-    fn changePage(&self, key u64) own arenaPage<T> {
-        const page = replace self.root with .None
-        var pages = match replace self.pages with .None {
-            Some(found): found
-            None: newArenaNode<T>()
-        }
-        match page {
-            Some(previous): { discard pages.exchange(self.current, .Some(previous)) }
-            None: {}
-        }
-        self.current = key
-        const selected = pages.exchange(key, .None)
-        self.pages = .Some(pages)
-        match selected {
-            Some(found): found
-            None: newArenaPage<T>()
-        }
-    }
-
     fn add(&self, $value T) u64 {
         const id = self.length
+        if id == self.capacity { self.grow() }
+        // SAFETY: The cell at the end of the arena is free and fits in the block.
+        unsafe {
+            const cell = self.cells + usize.From(id)
+            moveInto(addressOf((*cell).value), $value)
+            (*cell).occupied = true
+        }
         self.length += 1
-        const key = id / 8
-        var page = if key == self.current {
-            match replace self.root with .None {
-                Some(found): found
-                None: newArenaPage<T>()
-            }
-        } else { self.changePage(key) }
-        // Nothing lives past the length, so the slot is empty.
-        page.values[usize.From(id % 8)] = .Some(value)
-        self.root = .Some(page)
         id
     }
 
     fn take(&self, id u64) Option<T> {
         if id >= self.length return .None
-        const key = id / 8
-        var page = if key == self.current {
-            match replace self.root with .None {
-                Some(found): found
-                None: newArenaPage<T>()
-            }
-        } else { self.changePage(key) }
-        const value = replace page.values[usize.From(id % 8)] with .None
-        self.root = .Some(page)
-        value
+        // SAFETY: The index lies in the block, and only occupied cells hold a value.
+        unsafe {
+            const cell = self.cells + usize.From(id)
+            if !(*cell).occupied return .None
+            (*cell).occupied = false
+            return .Some(moveFrom(addressOf((*cell).value)))
+        }
     }
 
     fn restore(&self, id u64, $value T) void {
-        if id >= self.length {
-            arenaFailure("arena restore index out of bounds")
+        if id >= self.length { panic("arena restore index out of bounds") }
+        // SAFETY: The index lies in the block and the slot is checked before initialization.
+        unsafe {
+            const cell = self.cells + usize.From(id)
+            if (*cell).occupied { panic("arena slot is occupied") }
+            moveInto(addressOf((*cell).value), $value)
+            (*cell).occupied = true
         }
-        const key = id / 8
-        var page = if key == self.current {
-            match replace self.root with .None {
-                Some(found): found
-                None: newArenaPage<T>()
-            }
-        } else { self.changePage(key) }
-        const slot = usize.From(id % 8)
-        const previous = replace page.values[slot] with .Some(value)
-        match previous {
-            None: {}
-            Some(existing): {
-                discard existing
-                arenaFailure("arena slot is occupied")
-            }
+    }
+
+    fn grow(&self) void {
+        const capacity = self.capacity * 2 + 4
+        const width = sizeOf<arenaCell<T>>()
+        // SAFETY: Resize moves the block and keeps all initialized cells.
+        unsafe {
+            const cells = memory.Resize(pointerCast<*void>(self.cells),
+                usize.From(self.capacity) * width, usize.From(capacity) * width)
+            if isNull(cells) { panic("out of memory") }
+            self.cells = pointerCast<*arenaCell<T>>(cells)
         }
-        self.root = .Some(page)
+        self.capacity = capacity
     }
 
     fn truncate(&self, length u64) void {
-        if length >= self.length return
         if length == 0 {
             self.clear()
             return
         }
-        const pages = (self.length - 1) / 8 + 1
-        const count = (length - 1) / 8 + 1
-        // Pages past the last one that stays go as a whole.
-        if self.length > count * 8 { self.length = count * 8 }
+        self.trim(length)
+    }
+
+    fn trim(&self, length u64) void {
         while self.length > length {
             const id = self.length - 1
             discard self.take(id)
             self.length = id
         }
-        if self.current >= count { discard replace self.root with .None }
-        match replace self.pages with .None {
-            Some(found): {
-                var node = found
-                var key = pages
-                while key > count {
-                    key -= 1
-                    discard node.exchange(key, .None)
-                }
-                self.pages = .Some(node)
-            }
-            None: {}
-        }
     }
 
     fn clear(&self) void {
-        discard replace self.root with .None
-        discard replace self.pages with .None
-        self.current = 0
-        self.length = 0
+        self.trim(0)
+        // SAFETY: All values have been dropped and the block has its last allocated size.
+        unsafe {
+            memory.Release(pointerCast<*void>(self.cells),
+                usize.From(self.capacity) * sizeOf<arenaCell<T>>())
+            self.cells = null<*arenaCell<T>>()
+        }
+        self.capacity = 0
     }
-}
 
-fn newArenaPage<T>() own arenaPage<T> {
-    own arenaPage<T> {
-        values = [.None, .None, .None, .None, .None, .None, .None, .None]
+    fn drop(&self) void {
+        self.clear()
     }
 }
 
 fn newArena<T>() own arena<T> {
-    own arena<T> { root = .None length = 0 }
+    own emptyArena<T>()
 }
 
 /// An arena inside another value, which costs no block of its own.
 fn emptyArena<T>() arena<T> {
-    arena<T> { root = .None length = 0 }
+    // SAFETY: A null block has no cells.
+    unsafe { return arena<T> { cells = null<*arenaCell<T>>() } }
 }
 
 fn setArenaValue<T>(&values arena<T>, id u64, $value T) void {
@@ -171,17 +114,4 @@ fn setArenaValue<T>(&values arena<T>, id u64, $value T) void {
         Some(previous): { discard previous }
     }
     values.restore(id, $value)
-}
-
-fn newArenaNode<T>() own arenaNode<T> {
-    own arenaNode<T> {
-        pages = [
-            .None, .None, .None, .None, .None, .None, .None, .None,
-            .None, .None, .None, .None, .None, .None, .None, .None
-        ]
-        below = [
-            .None, .None, .None, .None, .None, .None, .None, .None,
-            .None, .None, .None, .None, .None, .None, .None, .None
-        ]
-    }
 }

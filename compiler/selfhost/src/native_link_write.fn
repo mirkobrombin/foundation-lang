@@ -234,10 +234,10 @@ fn linkWriteHeaders(
     image.put(62, names, 2)
     const headers u64 = 64 + linkHeaderCount() * 56
     const relocations = linkPartEnd(&plan, .Relocations)
-    const stubs = linkPartEnd(&plan, .Stubs)
+    const stubs = linkPlace(&plan, .Stubs)
     const frames = linkPartEnd(&plan, .Frames)
     const interpreter = linkPlace(&plan, .Interpreter)
-    const code = linkPlace(&plan, .Text)
+    const code = linkPartEnd(&plan, .Text)
     const constants = linkPlace(&plan, .ReadOnly) / linkPage() * linkPage()
     const thread = linkPlace(&plan, .ThreadData)
     const writable = thread / linkPage() * linkPage()
@@ -249,7 +249,7 @@ fn linkWriteHeaders(
     linkWriteHeader(&image, 0, 6, 4, 64, headers, headers, 8)
     linkWriteHeader(&image, 1, 3, 4, interpreter, interpreter + 28, interpreter + 28, 1)
     linkWriteHeader(&image, 2, 1, 4, 0, relocations, relocations, linkPage())
-    linkWriteHeader(&image, 3, 1, 5, code, stubs, stubs, linkPage())
+    linkWriteHeader(&image, 3, 1, 5, stubs, code, code, linkPage())
     linkWriteHeader(&image, 4, 1, 4, constants, frames, frames, linkPage())
     linkWriteHeader(&image, 5, 1, 6, writable, plan.fileSize, zero, linkPage())
     linkWriteHeader(&image, 6, 2, 6, dynamic, dynamic + linkDynamicSize(), dynamic + linkDynamicSize(), 8)
@@ -881,6 +881,7 @@ fn linkNativeProgram(
         i += 1
     }
     if link.failed return false
+    link.archived = link.objects.len() / linkObjectFields()
     const library = linkMap(&link, archive)
     if !link.failed { linkReadMapped(&link, library, true) }
     if !link.failed { linkNameReturns(&link) }
@@ -895,6 +896,7 @@ fn linkNativeProgram(
     const names = link.libraries.at((linkGlobal(&link, start, 7) - 1) * linkLibraryFields() + 3)
     // Older libraries run constructors through code that the program must bring.
     if version == 0 || !linkNamed(names + linkWord(version + linkWord(version + 12)), 10, "GLIBC_2.34") return false
+    linkDropUnreached(&link)
 
     var plan = linkPlan {}
     linkNeedSlot(&link, &plan, start)

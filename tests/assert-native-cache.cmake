@@ -159,6 +159,27 @@ foreach(kind IN ITEMS clean cold warm)
 endforeach()
 file(REMOVE_RECURSE "${WORK}/ranges-${suffix}")
 
+# The padding before a function follows the function alone, so a build that starts from an empty cache is the same file as one without a cache.
+set(aligned "${CMAKE_CURRENT_LIST_DIR}/cases/accept/raw-pointer-field.fn")
+foreach(kind IN ITEMS clean cold warm)
+    set(cachearg --incremental-cache "${WORK}/aligned-${suffix}")
+    if(kind STREQUAL "clean")
+        set(cachearg "")
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
+        "${COMPILER}" build "${aligned}" --backend native ${cachearg} -o "${WORK}/aligned-${kind}"
+        COMMAND_ERROR_IS_FATAL ANY ERROR_QUIET TIMEOUT 60)
+endforeach()
+foreach(kind IN ITEMS cold warm)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files
+        "${WORK}/aligned-clean" "${WORK}/aligned-${kind}" RESULT_VARIABLE differs)
+    if(differs)
+        message(FATAL_ERROR "the ${kind} build of raw-pointer-field.fn differs from the clean one")
+    endif()
+endforeach()
+file(REMOVE_RECURSE "${WORK}/aligned-${suffix}")
+
 set(record [=[struct Pair {
     first i32
     other i32

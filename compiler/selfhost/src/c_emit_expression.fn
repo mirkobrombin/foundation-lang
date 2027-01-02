@@ -706,7 +706,19 @@ fn cEmitOwnershipExpression(
                 operandType.kind == .Edit) &&
                 operandType.arguments.len() == 1 {
                 const borrowedKind = semanticTypeArgumentKind(&operandType, 0)
-                if borrowedKind == .Slice return operand
+                if borrowedKind == .Slice {
+                    // View and edit slices are different C structs: the loan copies the
+                    // data pointer and the length into the view slice.
+                    if operandType.kind == .Edit && valueType.kind == .View {
+                        const temporary = cNextTemporary(&state)
+                        const access = "(" + operand.value + ")."
+                        cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " +
+                            temporary + " = { .fdn_data = " + access + "fdn_data, " +
+                            ".fdn_length = " + access + "fdn_length };\n")
+                        operand.value = temporary
+                    }
+                    return operand
+                }
             }
             var arrayType = copySemanticType(&operandType)
             var pointer = false

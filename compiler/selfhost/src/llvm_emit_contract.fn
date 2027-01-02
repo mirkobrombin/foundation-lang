@@ -3,6 +3,39 @@ package foundation.compiler
 import std.format
 import std.text
 
+/// A fresh scalar record can share the smallest block with its contract descriptor.
+fn llvmContractFitsBlock(
+    &program firProgram,
+    &contractType semanticType,
+    &concreteType semanticType
+) bool {
+    if concreteType.kind != .StructValue return false
+    var record = cStructAt(&program, concreteType.declaration)
+    if record.cLayout || record.vector.lanes != 0 ||
+        cTypeRequiresDrop(&program, &concreteType) return false
+    var field u64 = 0
+    while field < record.fields.len() {
+        const member = record.fields.take(field) else { panic("missing contract field") }
+        const scalar = firScalarBytes(member.type.kind, program.pointerBits)
+        record.fields.restore(field, $member)
+        match scalar {
+            None: { return false }
+            Some(size): { discard size }
+        }
+        field += 1
+    }
+    const layout = firComputeStructLayout(&program, concreteType.declaration)
+    if layout.size > 8 || layout.alignment > 8 return false
+    var required = cContractAt(&program, contractType.declaration)
+    var method u64 = 0
+    while method < required.methodList.len() {
+        const declaration = cContractMethodAt(&required, method)
+        if cReceiverOwn(declaration.receiver) return false
+        method += 1
+    }
+    true
+}
+
 fn llvmContractTargetData(
     &builder text.Builder,
     &program firProgram,
@@ -237,6 +270,18 @@ fn llvmEmitContractSupport(
         method += 1
     }
     llvmWrite(&module.globals, " }\n")
+    if module.keepsBlocks && llvmContractFitsBlock(&program, &contractType, &concreteType) {
+        llvmWrite(&module.functions, "define internal void @" + table +
+            "_inline_drop(ptr %fdn_data) { ret void }\n\n")
+        llvmWrite(&module.globals, "@" + table + "_inline = internal constant %fdn.contract." +
+            format.U64(use.contractType.declaration) + ".vtable { ptr @" + table + "_inline_drop")
+        method = 0
+        while method < declaration.methodList.len() {
+            llvmWrite(&module.globals, ", ptr @" + table + "_m" + format.U64(method))
+            method += 1
+        }
+        llvmWrite(&module.globals, " }\n")
+    }
 }
 
 fn llvmEmitContractSupports(

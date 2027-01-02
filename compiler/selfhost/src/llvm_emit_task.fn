@@ -573,11 +573,11 @@ fn llvmEmitBlockingSuspension(
         functionID, taskFrame, workField)
     const workName = llvmTaskBlockingWorkName(
         &program, functionID, expressionID)
-    llvmRequireExternal(&module, "fdn_blocking_poll",
-        "i1 @fdn_blocking_poll(ptr, ptr, ptr)")
+    const poll = firBlockingPoll(&program, blocking.function)
+    llvmRequireExternal(&module, poll, "i1 @" + poll + "(ptr, ptr, ptr)")
     const ready = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, ready +
-        " = call i1 @fdn_blocking_poll(ptr " + slot + ", ptr " +
+        " = call i1 @" + poll + "(ptr " + slot + ", ptr " +
         taskFrame + ", ptr @" + workName + ")")
     const readyBlock = llvmNextBlock(&state, "blocking.ready")
     const pendingBlock = llvmNextBlock(&state, "blocking.pending")

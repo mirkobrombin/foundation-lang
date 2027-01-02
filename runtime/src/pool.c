@@ -1,4 +1,5 @@
 #include "foundation/runtime.h"
+#include "core_internal.h"
 #include "task_internal.h"
 
 #include <limits.h>
@@ -161,6 +162,7 @@ static void *fdn_parallel_worker(void *context)
 #endif
 {
     fdn_parallel_pool *pool = context;
+    void *spare = fdn_stack_thread_enter();
     for (;;) {
         fdn_parallel_job *job;
         fdn_parallel_lock(pool);
@@ -194,6 +196,7 @@ static void *fdn_parallel_worker(void *context)
         fdn_parallel_unlock(pool);
         fdn_dealloc(job);
     }
+    fdn_stack_thread_leave(spare);
 #if defined(_WIN32)
     return 0;
 #else
