@@ -1,13 +1,28 @@
 package foundation.compiler
 
 import std.bytes
+import std.memory
 
 struct nativeUnitReader {
     limit u64
     cursor u64 = 0
     layout nativeUnitLayout = nativeUnitLayout {}
 
-    fn word(&self, data bytes.Bytes) Option<u64> {
+    fn word(&self, data byteTable) Option<u64> {
+        if self.limit - self.cursor < 4 return .None
+        var value u64 = 0
+        var shift u64 = 0
+        while shift < 32 {
+            if self.cursor >= data.length return .None
+            const byte = data.at(self.cursor)
+            value = value | (byte << shift)
+            self.cursor += 1
+            shift += 8
+        }
+        .Some(value)
+    }
+
+    fn wordBytes(&self, data bytes.Bytes) Option<u64> {
         if self.limit - self.cursor < 4 return .None
         var value u64 = 0
         var shift u64 = 0
@@ -20,8 +35,8 @@ struct nativeUnitReader {
         .Some(value)
     }
 
-    fn blob(&self, data bytes.Bytes) Option<own bytes.Bytes> {
-        const length = self.word(data) else { return .None }
+    fn blobBytes(&self, data bytes.Bytes) Option<own bytes.Bytes> {
+        const length = self.wordBytes(data) else { return .None }
         if length > self.limit - self.cursor return .None
         const end = self.cursor + length
         const value = data.Slice(self.cursor, end) else error { discard error return .None }
@@ -29,13 +44,53 @@ struct nativeUnitReader {
         .Some(value)
     }
 
-    fn string(&self, data bytes.Bytes) Option<String> {
+    fn stringBytes(&self, data bytes.Bytes) Option<String> {
+        const value = self.blobBytes(data) else { return .None }
+        const decoded = value.Text() else error { discard error return .None }
+        .Some(decoded)
+    }
+
+    fn blobTable(&self, data byteTable) Option<byteTable> {
+        const length = self.word(data) else { return .None }
+        if length > self.limit - self.cursor || length > data.length - self.cursor return .None
+        const start = self.cursor
+        self.cursor += length
+        var value = newByteTable()
+        if length == 0 return .Some(value)
+        value.grow(length)
+        // SAFETY: Both blocks hold length bytes, and the new one is separate.
+        unsafe {
+            copyMemory(value.data, data.data + usize.From(start), usize.From(length))
+        }
+        value.length = length
+        .Some(value)
+    }
+
+    fn blob(&self, data byteTable) Option<own bytes.Bytes> {
+        const length = self.word(data) else { return .None }
+        if length > self.limit - self.cursor || length > data.length - self.cursor return .None
+        const start = self.cursor
+        self.cursor += length
+        if length == 0 return .Some(bytes.FromText(""))
+        // SAFETY: The table holds length bytes from start on.
+        unsafe {
+            const value = bytes.CopyFromRaw(
+                pointerCast<*const u8>(data.data + usize.From(start)), length)
+            else error {
+                discard error
+                return .None
+            }
+            return .Some(value)
+        }
+    }
+
+    fn string(&self, data byteTable) Option<String> {
         const value = self.blob(data) else { return .None }
         const decoded = value.Text() else error { discard error return .None }
         .Some(decoded)
     }
 
-    fn count(&self, data bytes.Bytes, width u64) Option<u64> {
+    fn count(&self, data byteTable, width u64) Option<u64> {
         const length = self.word(data) else { return .None }
         if length > (self.limit - self.cursor) / width || !self.layout.begin(length) return .None
         .Some(length)
@@ -43,8 +98,8 @@ struct nativeUnitReader {
 
     fn references(
         &self,
-        data bytes.Bytes,
-        code bytes.Bytes,
+        data byteTable,
+        code byteTable,
         &refs nativeReferences,
         literal bool
     ) bool {
@@ -70,8 +125,8 @@ struct nativeUnitReader {
 
     fn direct(
         &self,
-        data bytes.Bytes,
-        code bytes.Bytes,
+        data byteTable,
+        code byteTable,
         &keys firCacheIndex
     ) Option<nativeDirectSite> {
         const offset = self.word(data) else { return .None }
@@ -98,8 +153,8 @@ struct nativeUnitReader {
 
     fn table(
         &self,
-        data bytes.Bytes,
-        code bytes.Bytes,
+        data byteTable,
+        code byteTable,
         &keys firCacheIndex
     ) Option<nativeTableSite> {
         const offset = self.word(data) else { return .None }
@@ -114,8 +169,8 @@ struct nativeUnitReader {
 
     fn dropCall(
         &self,
-        data bytes.Bytes,
-        code bytes.Bytes,
+        data byteTable,
+        code byteTable,
         &keys firCacheIndex
     ) Option<nativeDropSite> {
         const offset = self.word(data) else { return .None }
@@ -138,7 +193,7 @@ struct nativeUnitReader {
         .Some(nativeDropSite { offset = offset declaration = id kind = kind })
     }
 
-    fn numbers(&self, data bytes.Bytes) Option<wordTable> {
+    fn numbers(&self, data byteTable) Option<wordTable> {
         const count = self.word(data) else { return .None }
         if count > self.limit - self.cursor return .None
         var values = newWordTable()
@@ -147,8 +202,8 @@ struct nativeUnitReader {
             var shift u64 = 0
             var more = true
             while more {
-                if shift > 63 || self.cursor == self.limit return .None
-                const byte = data.At(self.cursor) else error { discard error return .None }
+                if shift > 63 || self.cursor == self.limit || self.cursor >= data.length return .None
+                const byte = data.at(self.cursor)
                 self.cursor += 1
                 if shift == 63 && byte > 1 return .None
                 value = value | ((byte & 127) << shift)
@@ -160,7 +215,7 @@ struct nativeUnitReader {
         .Some(values)
     }
 
-    fn notes(&self, data bytes.Bytes) Option<nativeNotes> {
+    fn notes(&self, data byteTable) Option<nativeNotes> {
         const rows = self.numbers(data) else { return .None }
         const parts = self.numbers(data) else { return .None }
         const moves = self.numbers(data) else { return .None }
@@ -179,7 +234,7 @@ struct nativeUnitReader {
         .Some(notes)
     }
 
-    fn sites(&self, data bytes.Bytes, code bytes.Bytes, &keys firCacheIndex) Option<nativeSites> {
+    fn sites(&self, data byteTable, code byteTable, &keys firCacheIndex) Option<nativeSites> {
         var sites = nativeSites {}
         const records = self.count(data, 8) else { return .None }
         while sites.records.len() < records * 2 {
@@ -253,10 +308,19 @@ struct nativeUnitReader {
     }
 }
 
-fn nativeDecodeUnit(data bytes.Bytes, &keys firCacheIndex, arm bool) Option<nativeUnit> {
-    const length = data.Len() else error { discard error return .None }
-    if length > nativeUnitLimit() return .None
-    var reader = nativeUnitReader { limit = length }
+/// Decode one unit from a table, between origin and the end of the given length.
+fn nativeDecodeUnitAt(
+    data byteTable,
+    origin u64,
+    length u64,
+    &keys firCacheIndex,
+    arm bool
+) Option<nativeUnit> {
+    if length > nativeUnitLimit() || origin > data.length || length > data.length - origin {
+        return .None
+    }
+    const end = origin + length
+    var reader = nativeUnitReader { limit = end cursor = origin }
     const magic = reader.word(data) else { return .None }
     if magic != nativeUnitMagic() return .None
     const entry = reader.word(data) else { return .None }
@@ -264,19 +328,34 @@ fn nativeDecodeUnit(data bytes.Bytes, &keys firCacheIndex, arm bool) Option<nati
     if factory > 1 return .None
     const lined = reader.word(data) else { return .None }
     if lined > 1 return .None
-    const code = reader.blob(data) else { return .None }
-    const size = code.Len() else error { discard error return .None }
+    const code = reader.blobTable(data) else { return .None }
+    const size = code.length
     if entry >= size return .None
     reader.layout.size = size
     reader.layout.arm = arm
     reader.layout.entry = entry
     const sites = reader.sites(data, code, &keys) else { return .None }
-    if reader.cursor != length return .None
-    .Some(nativeUnit {
-        code = code
-        sites = sites
-        entry = entry
-        factory = factory == 1
-        lined = lined == 1
-    })
+    if reader.cursor != end return .None
+    // SAFETY: The table holds size bytes of code.
+    unsafe {
+        const bytesCode = bytes.CopyFromRaw(pointerCast<*const u8>(code.data), size)
+        else error {
+            discard error
+            return .None
+        }
+        return .Some(nativeUnit {
+            code = bytesCode
+            sites = sites
+            entry = entry
+            factory = factory == 1
+            lined = lined == 1
+        })
+    }
+}
+
+fn nativeDecodeUnit(data bytes.Bytes, &keys firCacheIndex, arm bool) Option<nativeUnit> {
+    const length = data.Len() else error { discard error return .None }
+    if length > nativeUnitLimit() return .None
+    const table = byteTableOf(data)
+    nativeDecodeUnitAt(table, 0, length, &keys, arm)
 }

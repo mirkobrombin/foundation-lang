@@ -9,7 +9,8 @@ fn x64Digits(&machine nativeMachine) String {
     const digits = [
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"
     ]
-    const code = machine.stream.data.bytes() else { panic("the buffer failed") }
+    const held = machine.stream.data.bytes() else { panic("the buffer failed") }
+    const code = byteTableOf(held)
     var shown = ""
     var i u64 = 0
     while true {
@@ -198,7 +199,8 @@ test "cached code finds its constants behind every form of an instruction" {
     const long = machine.stream.len()
     x64(&machine, 0x05c3, 2)
     const none = machine.stream.len()
-    const code = machine.stream.data.bytes() else { panic("the buffer failed") }
+    const held = machine.stream.data.bytes() else { panic("the buffer failed") }
+    const code = byteTableOf(held)
     expect(nativeUnitOpcode(code, older, .Real))
     expect(nativeUnitOpcode(code, short, .Real))
     expect(nativeUnitOpcode(code, long, .Real))
