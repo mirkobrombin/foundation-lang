@@ -50,6 +50,8 @@ struct compilerNativeOptions {
     companion companionBuild = companionBuild { objects = newArena<String>() }
     // An object that no file holds yet.
     object byteTable = newByteTable()
+    // Where a program goes that is removed again soon, when this compiler links it itself.
+    memory String = ""
 }
 
 /// Whether the output keeps what debuggers read. A release leaves it out unless asked.
@@ -309,6 +311,30 @@ fn createCompilerTempDirectory() Option<String> {
         }
         Ok(value): .Some(value)
     }
+}
+
+extern c fn objectBelongsInMemory(usual String, size u64) bool as foundation_object_in_memory
+
+extern c fn holdMemoryDirectory(directory String) bool as foundation_object_hold
+
+/// Whether a program is still there and may run.
+extern c fn memoryProgramRuns(file String) bool as foundation_object_runs
+
+/// A directory in memory for a program that a build writes, runs and removes again, or an empty
+/// text when the usual place serves. A disk that still writes a file makes its removal wait.
+fn createCompilerMemoryDirectory(size u64) String {
+    if optionStringPresent(packageEnvironment("TMPDIR")) ||
+        !objectBelongsInMemory(compilerTempRoot(), size) { return "" }
+    const created = fs.CreateTempDirectory("/dev/shm", "foundationc-test-") else error {
+        discard error
+        return ""
+    }
+    if holdMemoryDirectory(created) return created
+    fs.RemoveTree(created, 100000, 128) else error {
+        discard error
+        return ""
+    }
+    ""
 }
 
 fn removeCompilerTempDirectory(value String) void {
@@ -697,6 +723,10 @@ fn compileGeneratedProgram(
     const flags = companionFlags(&target, verifyAllocations)
     const compiled = companionFinish(compiler, sdkRoot, directory, flags, outputPath, &options)
     if compiled != 0 return compiled
+    const memory = text.Copy(options.memory)
+    if direct && !text.IsEmpty(memory) &&
+        linkGeneratedProgram(generated, memory, runtimeArchive, &options) { return 0 }
+    options.memory = ""
     if direct && linkGeneratedProgram(generated, outputPath, runtimeArchive, &options) return 0
     // Any other linker reads the object from a file.
     if options.object.length != 0 {
