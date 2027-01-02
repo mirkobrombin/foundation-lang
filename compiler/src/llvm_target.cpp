@@ -70,6 +70,7 @@ extern "C" std::int32_t foundation_llvm_write_thin_modules(
     const auto filename = reinterpret_cast<const char *>(output);
     const auto sourceKind = module.getContext().getMDKindID("fdn.source");
     std::map<llvm::StringRef, unsigned> partitions;
+    std::map<unsigned, std::uint64_t> partitionTokens;
     llvm::DenseMap<const llvm::GlobalValue *, unsigned> owners;
     unsigned last = 0;
     constexpr unsigned batchCount = 32;
@@ -86,38 +87,70 @@ extern "C" std::int32_t foundation_llvm_write_thin_modules(
         } else if (source) {
             const auto entry = partitions.try_emplace(path, partitions.size() + 1);
             owners[&function] = entry.first->second;
+            partitionTokens[entry.first->second] = llvm::xxHash64(path);
             last = partitions.size();
         }
     }
 
     const bool separateData = !batched && module.getTargetTriple().isOSLinux();
+    const auto ownerLabel = [&](unsigned partition) {
+        if (!batched) {
+            const auto found = partitionTokens.find(partition);
+            if (found != partitionTokens.end()) return std::to_string(found->second);
+        }
+        return std::to_string(partition);
+    };
+    const auto literalHash = [](const llvm::GlobalVariable &global) {
+        const auto *bytes = llvm::dyn_cast<llvm::ConstantDataSequential>(global.getInitializer());
+        return bytes ? std::to_string(llvm::xxHash64(bytes->getRawDataValues())) : std::string();
+    };
     unsigned literals = 0;
     std::map<unsigned, unsigned> nextSlot;
+    std::vector<llvm::GlobalVariable *> strings;
     for (auto &global : module.globals()) {
-        if (!global.hasPrivateLinkage() || !global.getName().starts_with("fdn.string.") ||
-            !global.hasInitializer()) continue;
-        unsigned owner = 0;
-        for (const auto *user : global.users()) {
-            const auto *instruction = llvm::dyn_cast<llvm::Instruction>(user);
-            const auto index = instruction ? owners.lookup(instruction->getFunction()) : 0;
-            const auto *call = llvm::dyn_cast<llvm::CallBase>(user);
+        if (global.hasPrivateLinkage() && global.getName().starts_with("fdn.string.") &&
+            global.hasInitializer()) strings.push_back(&global);
+    }
+    for (auto *global : strings) {
+        std::map<unsigned, std::vector<llvm::Use *>> uses;
+        for (llvm::Use &use : global->uses()) {
+            const auto *instruction = llvm::dyn_cast<llvm::Instruction>(use.getUser());
+            unsigned part = instruction ? owners.lookup(instruction->getFunction()) : 0;
+            const auto *call = instruction ? llvm::dyn_cast<llvm::CallBase>(instruction) : nullptr;
             const auto *callee = call ? call->getCalledFunction() : nullptr;
-            if (!index || (owner && owner != index) ||
-                (callee && callee->getName() == "fdn_panic_cstr")) {
-                owner = 0;
-                break;
-            }
-            owner = index;
+            if (callee && callee->getName() == "fdn_panic_cstr") part = 0;
+            uses[part].push_back(&use);
         }
-        if (owner && separateData) {
-            if (!literals) literals = ++last;
-            owners[&global] = literals;
-            global.setName("fdn.data." + std::to_string(owner) + "." + std::to_string(nextSlot[owner]++));
+        if (uses.empty()) {
+            const auto hash = literalHash(*global);
+            if (!hash.empty()) global->setName("fdn.literal." + hash);
             continue;
         }
-        if (owner) owners[&global] = owner;
-        if (const auto *bytes = llvm::dyn_cast<llvm::ConstantDataSequential>(global.getInitializer())) {
-            global.setName("fdn.literal." + std::to_string(llvm::xxHash64(bytes->getRawDataValues())));
+        bool kept = false;
+        for (auto &[part, list] : uses) {
+            llvm::GlobalVariable *copy = global;
+            if (kept) {
+                copy = new llvm::GlobalVariable(
+                    module, global->getValueType(), global->isConstant(), global->getLinkage(),
+                    global->getInitializer(), global->getName(), global, global->getThreadLocalMode(),
+                    global->getAddressSpace(), global->isExternallyInitialized());
+                copy->setAlignment(global->getAlign());
+                copy->setUnnamedAddr(global->getUnnamedAddr());
+                for (auto *use : list) use->set(copy);
+            }
+            kept = true;
+            if (part && separateData) {
+                if (!literals) literals = ++last;
+                owners[copy] = literals;
+                copy->setName("fdn.data." + ownerLabel(part) + "." + std::to_string(nextSlot[part]++));
+            } else {
+                if (part) owners[copy] = part;
+                const auto hash = literalHash(*copy);
+                if (!hash.empty()) {
+                    copy->setName("fdn.literal." + hash +
+                                  (part && !separateData ? ".p" + ownerLabel(part) : ""));
+                }
+            }
         }
     }
     // Shared helpers and globals stay in partition zero. Local values can be
