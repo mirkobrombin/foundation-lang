@@ -1514,6 +1514,9 @@ check_evaluation(onecaller "")
 check_evaluation(products "")
 check_listing(products 0 65 "mov ")
 check_evaluation(widedivisor "")
+check_evaluation(numbernames "")
+# What C calls trunc is an instruction for every package that names it.
+check_listing(numbernames 0 0 "PLT32[^\n]*(trunc|floor|ceil|sqrt|fabs)" --triple x86_64-unknown-linux-gnu)
 check_listing(widedivisor 0 0 "idiv ")
 check_evaluation(literaldivisor "")
 # movabs of the inverse of ten

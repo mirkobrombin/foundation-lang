@@ -70,5 +70,8 @@ uses that one, so both must give the same results.
 The signature says which numbers the work takes. A method of `Vector` does it for all lanes, and any
 other function for one number of 64 bits. `Add`, `Subtract` and `Multiply` of integers wrap around.
 
+A package that declares `sqrt`, `fabs`, `floor`, `ceil` or `trunc` of C itself, for one `f64`, gets the
+same instructions without the attribute.
+
 `FDN2553` rejects `Operation` in packages outside the standard library. `FDN2554` rejects a signature
 that does not fit the work.
