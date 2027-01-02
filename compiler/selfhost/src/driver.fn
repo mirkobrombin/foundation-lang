@@ -30,7 +30,7 @@ fn compilerUsage() String {
         "  foundationc emit-app-host <source-or-project> " +
         "-o <output.fn> [--target <platform>]\n" +
         "  foundationc emit-native <source-or-project-or-bitcode> -o <output.o> " +
-        "[<target-option>]...\n" +
+        "[--release] [<target-option>]...\n" +
         "    (Linux on x86-64 and ARM64, experimental on ARM64)\n" +
         "  foundationc emit-llvm <source-or-project> -o <output.ll> " +
         "[<target-option>]...\n" +
@@ -431,11 +431,19 @@ fn parseCompilerTestArguments(
 }
 
 // Reads the target options of emit-llvm and emit-pii, which follow `-o <output>`.
-fn parseCompilerOutputTargetOptions(args [String]) Option<compilerTargetOptions> {
+fn parseCompilerOutputTargetOptions(
+    args [String],
+    releases bool
+) Option<compilerTargetOptions> {
     if len(args) < 4 || compilerArgument(args, 2) != "-o" return .None
     var options = newCompilerTargetOptions()
     var index usize = 4
     while index < len(args) {
+        if releases && !options.release && compilerArgument(args, index) == "--release" {
+            options.release = true
+            index += 1
+            continue
+        }
         if index + 1 >= len(args) return .None
         match parseCompilerTargetOption(
             compilerArgument(args, index), compilerArgument(args, index + 1), &options) {
@@ -706,7 +714,7 @@ fn runCompilerCommand(args [String]) Option<i32> {
         }
     }
     if command == "emit-pii" {
-        match parseCompilerOutputTargetOptions(args) {
+        match parseCompilerOutputTargetOptions(args, false) {
             None: {
                 return .None
             }
@@ -759,12 +767,12 @@ fn runCompilerCommand(args [String]) Option<i32> {
         }
     }
     if command == "emit-native" {
-        const options = parseCompilerOutputTargetOptions(args) else { return .None }
+        const options = parseCompilerOutputTargetOptions(args, true) else { return .None }
         return .Some(runCompilerEmitNative(
                 compilerArgument(args, 1), compilerArgument(args, 3), options))
     }
     if command == "emit-llvm" {
-        match parseCompilerOutputTargetOptions(args) {
+        match parseCompilerOutputTargetOptions(args, false) {
             None: {
                 return .None
             }

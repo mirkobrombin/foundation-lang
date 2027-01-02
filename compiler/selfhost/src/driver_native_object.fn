@@ -66,7 +66,13 @@ fn runCompilerEmitNative(
         compilerProcessFailure("emit-native requires " + nativeSystems())
         return 2
     }
-    if text.EndsWith(input, ".bc") return runCompilerEmitBitcode(input, outputPath, options)
+    if text.EndsWith(input, ".bc") {
+        if options.release {
+            compilerProcessFailure("--release is for Foundation sources, not for bitcode")
+            return 2
+        }
+        return runCompilerEmitBitcode(input, outputPath, options)
+    }
     if text.EndsWith(input, ".ll") {
         compilerProcessFailure("emit-native reads LLVM IR as bitcode: turn the text into it with llvm-as")
         return 2
@@ -79,6 +85,8 @@ fn runCompilerEmitNative(
     var lowered = selected
     lowered.program.targetArchitecture = level
     lowered.program.targetSystem = system
+    lowered.program.release = options.release
+    lowered.program.describe = !options.release
     if !writeNativeObject(&lowered.program, input, outputPath, .None, .None, .Published, .None) return 1
     0
 }
