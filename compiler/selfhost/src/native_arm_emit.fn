@@ -155,9 +155,11 @@ fn armAddDistance(&machine nativeMachine, target u64, left u64, value u64) void 
     arm(&machine, armAddExtended(target, left, target, 0))
 }
 
-/// TARGET = LEFT + (INDEX << SHIFT). LEFT can be the stack pointer.
+/// TARGET = LEFT + (INDEX << SHIFT). TARGET and LEFT can be the stack pointer, which
+/// only the slower form knows.
 fn armAddExtended(target u64, left u64, index u64, shift u64) u64 {
-    armTriple(0x8b206000, target, left, index) | (shift << 10)
+    const word u64 = if target == 31 || left == 31 { 0x8b206000 } else { 0x8b000000 }
+    armTriple(word, target, left, index) | (shift << 10)
 }
 
 /// A place of the frame. Arguments of the caller follow the saved X29 and X30.
