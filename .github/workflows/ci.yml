@@ -823,7 +823,15 @@ jobs:
           "LLVM_DIR=$root\lib\cmake\llvm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      - name: Restore OpenSSL build
+        id: openssl-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/deps/openssl-3.5.6-prefix
+          key: openssl-3.5.6-shared-${{ runner.os }}-${{ runner.arch }}-v1
+
       - name: Build pinned OpenSSL
+        if: steps.openssl-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build/deps | Out-Null
@@ -842,6 +850,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
+
+      - name: Save OpenSSL build
+        if: steps.openssl-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/deps/openssl-3.5.6-prefix
+          key: openssl-3.5.6-shared-${{ runner.os }}-${{ runner.arch }}-v1
 
       - name: Build pinned SDL
         shell: pwsh
