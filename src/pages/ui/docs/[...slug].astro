@@ -1,0 +1,71 @@
+---
+import Document from '../../../layouts/Document.astro';
+import UiWidget from '../../../components/UiWidget.astro';
+import { controls, guides } from '../../../ui/manual.mjs';
+
+export function getStaticPaths() {
+    return [...Object.keys(guides), ...Object.keys(controls)].map(slug => ({ params: { slug: slug || undefined }, props: { slug } }));
+}
+const { slug } = Astro.props;
+const control = controls[slug];
+const guide = guides[slug];
+const { title } = control ?? guide;
+const path = '/ui/docs/' + (slug ? slug + '/' : '');
+const link = name => '/ui/docs/' + (name ? name + '/' : '');
+const color = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replace(/("[^"]*")|\b(import|fn|if|for|in|match|struct|enum|implements|delegate|as|const|var|return|true|false|from)\b|\b([A-Z]\w*)\b(?=\s*\{|\()/g,
+        (all, string, keyword) => string ? `<i>${all}</i>` : keyword ? `<u>${all}</u>` : `<b>${all}</b>`);
+const metadata = { description: control ? `${title} in Foundation UI: how to write it and which tokens it has.` : `Foundation UI documentation: ${title}.` };
+---
+<Document title={`${title} in Foundation UI | Foundation Lang`} path={path} metadata={metadata} bodyClass="ui-body">
+<Fragment slot="head">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/ui/ui.css">
+</Fragment>
+<main class="ui-manual ui-ground" data-theme="day">
+    <div class="manual-nav">
+        <a href="/ui/">Foundation UI</a>
+        <nav aria-label="Foundation UI documentation">
+            <h2>Guide</h2>
+            {Object.entries(guides).map(([name, page]) => <a href={link(name)} aria-current={name === slug ? 'page' : undefined}>{page.title}</a>)}
+            <h2>Controls</h2>
+            {Object.entries(controls).map(([name, page]) => <a href={link(name)} aria-current={name === slug ? 'page' : undefined}>{page.title}</a>)}
+        </nav>
+    </div>
+    <div class="manual-page">
+        <h1>{title}</h1>
+        <p class="soon">Foundation UI comes with Foundation 1.8.</p>
+        {control && <>
+            <p>{control.about}</p>
+            <div class={'try-it try-' + slug}>
+                <div class="themes" role="group" aria-label="Theme">{['day', 'night', 'ink', 'amber'].map((name, at) => <button type="button" class={'theme-choice ' + name} data-name={name} aria-label={name} title={name} aria-pressed={at === 0 ? 'true' : 'false'}></button>)}</div>
+                <UiWidget name={slug} />
+            </div>
+            <pre tabindex="0"><code set:html={color(control.code)} /></pre>
+            <h2>Tokens</h2>
+            {control.tokens.length === 0 ? <p>This component has no tokens of its own. It uses the values of the look.</p> :
+            <table class="tokens"><thead><tr><th>Name</th><th>Type</th><th>What it changes</th></tr></thead>
+                <tbody>{control.tokens.map(([name, type, text]) => <tr><td><code>{name}</code></td><td><code>{type}</code></td><td>{text}</td></tr>)}</tbody></table>}
+        </>}
+        {guide && guide.parts.map(([head, text, code]) => <>
+            {head && <h2>{head}</h2>}
+            <p set:html={text} />
+            {slug === 'window' && !head && <canvas id="window-program" class="window-program" aria-label="An order form drawn on a canvas"></canvas>}
+            {code && <pre tabindex="0"><code set:html={color(code)} /></pre>}
+        </>)}
+        {slug === '' && <><h2>Controls</h2><div class="manual-cards">{Object.entries(controls).map(([name, page]) => <a href={link(name)}>{page.title}</a>)}</div></>}
+    </div>
+</main>
+<script>
+    import { InstallUI } from '../../../ui/ui.fn';
+    import { installEffects } from '../../../ui/effects.mjs';
+    InstallUI();
+    installEffects();
+    const canvas = document.querySelector('#window-program');
+    if (canvas) {
+        const page = '/ui/window/window.mjs';
+        import(/* @vite-ignore */ page).then(({ show }) => show(canvas, '/ui/window/program.wasm'))
+            .catch(error => canvas.replaceWith('The program did not start: ' + error.message));
+    }
+</script>
+</Document>

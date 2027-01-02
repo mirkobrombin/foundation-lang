@@ -1,0 +1,138 @@
+---
+import Document from '../layouts/Document.astro';
+import UiScene from '../components/UiScene.astro';
+import UiOrder from '../components/UiOrder.astro';
+import UiCarousel from '../components/UiCarousel.astro';
+import UiWidget from '../components/UiWidget.astro';
+const wall = [['search', 'Command search'], ['chart', 'Chart'], ['switch', 'Switch'], ['slider', 'Slider'], ['tabs', 'Tabs'], ['field', 'Field'], ['check', 'Checklist'], ['list', 'List'], ['calendar', 'Calendar'], ['button', 'Button'], ['table', 'Table'], ['curve', 'Line chart'], ['tree', 'Tree'], ['number', 'Number'], ['area', 'Text area'], ['color', 'Color'], ['segments', 'Choice'], ['menu', 'Menu'], ['toast', 'Message']];
+---
+<Document title="Foundation UI, windows and controls for your app | Foundation Lang" path="/ui/" bodyClass="ui-body">
+<Fragment slot="head">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/ui/ui.css">
+</Fragment>
+<main class="ui-page ui-ground" data-theme="day">
+    <section class="ui-opening ui-fold">
+        <div class="ui-words">
+            <h1>Foundation UI</h1>
+            <p>Foundation UI is a package for making the windows and the controls of an app. You write them in Foundation, and the same code makes a program for Linux, Windows or macOS, or a web page.</p>
+            <p>The order form is an example that you can use, with four themes.</p>
+            <div class="ui-ways"><a class="ui-button" href="/ui/docs/">Documentation</a></div>
+        </div>
+        <UiOrder />
+    </section>
+
+    <UiCarousel />
+
+    <section class="ui-wall">
+        <h2>Components</h2>
+        <p>Some of the components of the package, ready to try. The dots change the theme.</p>
+        <div class="themes wall-themes" role="group" aria-label="Theme of the page">
+            {[['day', 'Foundation'], ['night', 'Night'], ['ink', 'Ink'], ['amber', 'Amber']].map(([name, label], index) =>
+                <button type="button" class={'theme-choice page-theme ' + name} data-name={name} aria-label={label} title={label} aria-pressed={index === 0 ? 'true' : 'false'}></button>)}
+        </div>
+        <div class="wall">
+            {wall.map(([name, label]) => <article class={'tile tile-' + name}><h3><a href={'/ui/docs/' + name + '/'}>{label}</a></h3><UiWidget name={name} /></article>)}
+        </div>
+    </section>
+
+    <UiScene />
+
+    <section class="ui-lab" id="lab" data-radius="8" data-cut="18" data-height="72" data-pad="40" data-fill="0">
+        <h2>Component tokens</h2>
+        <p>Tokens are the values for the color, the corners and the size of a component. The theme sets them. To change one button, pass it the tokens you want different.</p>
+        <div class="bench">
+            <div class="plate"><UiWidget name="specimen" /></div>
+            <div class="controls">
+                <UiWidget name="lab" />
+            </div>
+        </div>
+        <pre tabindex="0"><code><b>Button</b> &#123;
+    Label = <i>"Send"</i>
+    Tokens = <b>ButtonTokens</b> &#123;
+        Fill = <mark id="code-fill">.Accent</mark>
+        Radius = .Some(<mark id="code-radius">8</mark>)
+        Cut = .Some(<mark id="code-cut">18</mark>)
+        Height = <mark id="code-height">72</mark>
+        Pad = <mark id="code-pad">40</mark>
+    &#125;
+&#125;</code></pre>
+    </section>
+
+    <section class="ui-effects">
+        <h2>Effects</h2>
+        <p>A component can play an animation when it is pressed. You set it with the <code>Effect</code> token.</p>
+        <div class="effects">
+            <figure><UiWidget name="wave" /><figcaption><code>Effect = .Wave</code></figcaption></figure>
+            <figure><UiWidget name="burst" /><figcaption><code>Effect = .Burst</code></figcaption></figure>
+            <figure><UiWidget name="fold" /><figcaption><code>Effect = .Fold</code></figcaption></figure>
+            <figure><UiWidget name="hold" /><figcaption><code>Effect = .Hold</code></figcaption></figure>
+        </div>
+    </section>
+
+    <section class="ui-heir">
+        <div>
+            <h2>Custom components</h2>
+            <p>You can extend a component and add your own styles. In this example <code>BuyButton</code> extends <code>Button</code> and has two styles, <code>Calm</code> and <code>Loud</code>.</p>
+            <div class="pair">
+                <figure><UiWidget name="calm" /><figcaption><code>Buy(20, .Calm)</code></figcaption></figure>
+                <figure><UiWidget name="loud" /><figcaption><code>Buy(20, .Loud)</code></figcaption></figure>
+            </div>
+        </div>
+        <pre tabindex="0"><code><u>enum</u> <b>BuyStyle</b> &#123;
+    Calm
+    Loud
+&#125;
+
+<u>fn</u> buyTokens(style <b>BuyStyle</b>) <b>ButtonTokens</b> &#123;
+    <u>match</u> style &#123;
+        Calm: <b>ButtonTokens</b> &#123; Height = 48 &#125;
+        Loud: <b>ButtonTokens</b> &#123;
+            Fill = .Own(<b>Rgb</b>(0xCF430C))
+            Radius = .Some(32)
+            Cut = .Some(0)
+            Effect = .Burst
+            Height = 64
+            Pad = 32
+        &#125;
+    &#125;
+&#125;
+
+<u>struct</u> <b>BuyButton</b> <u>implements</u> <b>Component</b> &#123;
+    base <b>Button</b>
+    <u>delegate</u> base <u>as</u> <b>Component</b>
+&#125;</code></pre>
+    </section>
+
+    <section class="ui-web">
+        <div>
+            <h2>Web output</h2>
+            <p>With the Vite plugin, components compile to HTML elements and tokens compile to CSS variables. Search engines and screen readers can read the page, and you can style it with your own CSS.</p>
+            <p>You can also use a single component in an existing JavaScript app. This is the HTML of the button above.</p>
+        </div>
+        <pre tabindex="0"><code id="made">&lt;button class="ui-button"&gt;Send&lt;/button&gt;</code></pre>
+    </section>
+
+    <section class="ui-games">
+        <div class="strata-ui">
+            <UiWidget name="strata" />
+        </div>
+        <div>
+            <h2>Custom game interfaces</h2>
+            <p><a href="/strata/">Strata</a> is a toolkit for 3D games. You can extend the components of Strata UI and change their tokens for your game. The menu is made with it.</p>
+        </div>
+    </section>
+
+    <section class="ui-end ui-fold">
+        <h2>Documentation</h2>
+        <p>There is a page for each component, with code examples and the list of its tokens.</p>
+        <a class="ui-button" href="/ui/docs/">Open the documentation</a>
+    </section>
+</main>
+<script>
+    import { InstallUI } from '../ui/ui.fn';
+    import { installEffects } from '../ui/effects.mjs';
+    InstallUI();
+    installEffects();
+</script>
+</Document>

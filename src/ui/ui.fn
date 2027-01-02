@@ -1,0 +1,669 @@
+package website.ui
+
+import foundation.browser
+import foundation.ui
+import std.array
+import std.format
+import std.text
+
+enum BuyStyle {
+    Calm
+    Loud
+}
+
+fn buyTokens(style BuyStyle) ui.ButtonTokens {
+    match style {
+        Calm: ui.ButtonTokens { Height = 48 }
+        Loud: ui.ButtonTokens {
+            Fill = .Own(ui.Rgb(0xCF430C))
+            Radius = .Some(32)
+            Cut = .Some(0)
+            Effect = .Burst
+            Pad = 32
+            Height = 64
+        }
+    }
+}
+
+struct BuyButton implements ui.Component {
+    base ui.Button
+    delegate base as ui.Component
+}
+
+fn Buy(price i32, style BuyStyle) BuyButton {
+    BuyButton { base = ui.Button { Label = "Buy for " + money(price) Tokens = buyTokens(style) } }
+}
+
+struct StrataButton implements ui.Component {
+    base ui.Button
+
+    fn Draw(self, &screen ui.Screen) bool {
+        var paint = self.base.Paint(screen.Look)
+        paint.Deep = 10
+        screen.Pressable(self.base.Label, "", paint)
+    }
+}
+
+fn money(value i32) String {
+    "$" + format.I32(value)
+}
+
+// The looks that the dots of a page choose.
+fn lookNamed(name String, dark bool) ui.Look {
+    if name == "night" return ui.DarkLook()
+    if name == "ink" {
+        return ui.Look {
+            Accent = ui.Rgb(0x16181D)
+            OnAccent = ui.Rgb(0xFFFFFF)
+            Surface = ui.Rgb(0xFFFFFF)
+            Text = ui.Rgb(0x16181D)
+            Line = ui.Rgb(0xC9CCD3)
+            Radius = 0
+            Cut = 0
+        }
+    }
+    if name == "amber" {
+        return ui.Look {
+            Accent = ui.Rgb(0xB84300)
+            OnAccent = ui.Rgb(0xFFFFFF)
+            Surface = ui.Rgb(0xFFFAF6)
+            Text = ui.Rgb(0x331503)
+            Line = ui.Rgb(0xECD2C0)
+            Radius = 22
+            Cut = 0
+            Slant = false
+        }
+    }
+    if name == "" && dark return ui.DarkLook()
+    ui.LightLook()
+}
+
+struct Row {
+    Name String
+    Price i32
+    Left i32
+}
+
+struct Duty {
+    Name String
+    Done bool
+}
+
+// One example of the pages, with the values of all of them.
+struct Example {
+    name String
+    live bool
+    many i32 = 1
+    wrapped bool = false
+    done bool = false
+    volume i32 = 60
+    period usize = 1
+    page usize = 0
+    day i32 = 14
+    bar usize = 3
+    order usize = 0
+    sorted usize = 0
+    open bool = false
+    wifi bool = true
+    bluetooth bool = false
+    quiet bool = false
+    mail String
+    find String
+    message String
+    tasks array.Array<Duty>
+    radius i32 = 8
+    cut i32 = 18
+    height i32 = 72
+    pad i32 = 40
+    fill usize = 0
+    lamp f64 = 1.6
+    color ui.PickedColor
+    letter usize = 2
+    source bool = true
+    file String
+    note String
+    program String
+    month usize = 4
+    waiting array.Array<String>
+    finished array.Array<String>
+}
+
+fn listOf(names [String]) array.Array<String> {
+    var list = array.New<String>()
+    for name in names { list.Push("" + name) }
+    list
+}
+
+fn newExample(name String, live bool) Example {
+    var tasks = array.New<Duty>()
+    tasks.Push(Duty { Name = "Passport" Done = true })
+    tasks.Push(Duty { Name = "Tickets" Done = false })
+    tasks.Push(Duty { Name = "Charger" Done = false })
+    tasks.Push(Duty { Name = "Water the plants" Done = false })
+    var color = ui.PickColor(ui.Rgb(0x2F6FDE))
+    color.Open = true
+    Example {
+        name = "" + name
+        live = live
+        mail = ""
+        find = ""
+        message = ""
+        tasks = tasks
+        color = color
+        file = "app.fn"
+        note = "Leave the parcel with the neighbour."
+        program = "fn double(value i32) i32 {\n    // Runs in a window and on a page.\n    value * 2\n}"
+        waiting = listOf(["Write the text", "Choose a picture", "Check the links"])
+        finished = listOf(["Pick a title"])
+    }
+}
+
+fn draw(&state Example, &screen ui.Screen) void {
+    if state.live {
+        const chosen = browser.Attribute(".ui-ground", 0, "data-theme")
+        screen.Look = lookNamed(chosen, screen.Dark)
+    }
+    if state.name == "order" { drawOrder(&state, &screen) }
+    if state.name == "button" { drawButtons(&screen) }
+    if state.name == "field" { drawField(&state, &screen) }
+    if state.name == "search" { drawSearch(&state, &screen) }
+    if state.name == "calendar" { drawCalendar(&state, &screen) }
+    if state.name == "table" { drawTable(&state, &screen) }
+    if state.name == "chart" { drawChart(&state, &screen) }
+    if state.name == "tabs" { drawTabs(&state, &screen) }
+    if state.name == "slider" { drawSlider(&state, &screen) }
+    if state.name == "switch" { drawSwitches(&state, &screen) }
+    if state.name == "check" { drawTasks(&state, &screen) }
+    if state.name == "menu" { drawMenu(&state, &screen) }
+    if state.name == "toast" { drawMessage(&state, &screen) }
+    if state.name == "segments" {
+        discard screen.Choice("Period", ["Day", "Week", "Month", "Year"], &state.period)
+    }
+    if state.name == "specimen" { drawSpecimen(&state, &screen) }
+    if state.name == "lab" { drawLab(&state, &screen) }
+    if state.name == "calm" { discard screen.Add(Buy(20, .Calm)) }
+    if state.name == "loud" { discard screen.Add(Buy(20, .Loud)) }
+    if state.name == "wave" { drawEffect(&state, &screen, "Save", "", .Wave, .Accent) }
+    if state.name == "burst" {
+        drawEffect(&state, &screen, "Celebrate", "", .Burst, .Own(ui.Rgb(0xCF430C)))
+    }
+    if state.name == "fold" { drawEffect(&state, &screen, "Send", "Sent", .Fold, .Accent) }
+    if state.name == "hold" {
+        drawEffect(&state, &screen, "Hold to delete", "Deleted", .Hold, .Plain)
+    }
+    if state.name == "strata" { drawStrata(&screen) }
+    if state.name == "number" { drawNumber(&state, &screen) }
+    if state.name == "color" { drawColor(&state, &screen) }
+    if state.name == "list" { drawList(&state, &screen) }
+    if state.name == "tree" { drawTree(&state, &screen) }
+    if state.name == "area" { discard screen.TextArea("Note", "Write here", 4, &state.note) }
+    if state.name == "code" {
+        discard screen.Code("Program", 6, "fn const var for in return", &state.program)
+    }
+    if state.name == "curve" { drawCurve(&state, &screen) }
+    if state.name == "drag" { drawDrag(&state, &screen) }
+    if state.name == "tip" {
+        screen.Tip("Sends the message to everybody in the group")
+        discard screen.Button("Send to all")
+    }
+}
+
+fn drawNumber(&state Example, &screen ui.Screen) void {
+    const height = ui.Number { Label = "Height" Low = 0.0 High = 4.0 Step = 0.1 Digits = 1 }
+    discard height.Draw(&screen, &state.lamp)
+}
+
+fn drawColor(&state Example, &screen ui.Screen) void {
+    const color = ui.ColorField { Label = "Light" }
+    discard color.Draw(&screen, &state.color)
+}
+
+fn drawList(&state Example, &screen ui.Screen) void {
+    const rows = screen.List("Letters", 100000, 6)
+    for row in rows.First..rows.Last {
+        screen.Chosen(row == state.letter)
+        const day = i32.From(row % 28 + 1) else { 1 }
+        if screen.Item("Letter " + format.Usize(row + 1), "Day " + format.I32(day)) {
+            state.letter = row
+        }
+    }
+    screen.End()
+}
+
+fn drawTree(&state Example, &screen ui.Screen) void {
+    const inside = ["app.fn", "order.fn", "list.fn"]
+    discard screen.Tree("Files", 5 if state.source else 2, 5)
+    if screen.TreeItem("src", 0, if state.source {.Open } else {.Closed }) {
+        state.source = !state.source
+    }
+    if state.source {
+        for name in inside {
+            screen.Chosen(state.file == name)
+            if screen.TreeItem(name, 1, .Leaf) { state.file = "" + name }
+        }
+    }
+    screen.Chosen(state.file == "README.md")
+    if screen.TreeItem("README.md", 0, .Leaf) { state.file = "README.md" }
+    screen.End()
+}
+
+fn drawCurve(&state Example, &screen ui.Screen) void {
+    const names = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"]
+    const visits = [12, 18, 25, 22, 40, 46, 38, 30, 44, 58, 64, 71]
+    screen.Line()
+    screen.Text("Visits")
+    screen.Status(format.I32(visits[state.month]))
+    screen.End()
+    discard screen.Curve("Visits", names, visits, &state.month)
+}
+
+fn without(list array.Array<String>, name String) array.Array<String> {
+    var kept = array.New<String>()
+    for one in list { if one != name { kept.Push("" + one) } }
+    kept
+}
+
+fn drawDrag(&state Example, &screen ui.Screen) void {
+    screen.Row()
+    const back = screen.Drop("waiting")
+    if back.IsSome() {
+        const name = back else { "" }
+        state.finished = without(state.finished, name)
+        state.waiting = without(state.waiting, name)
+        state.waiting.Push("" + name)
+    }
+    drawPile("To do", state.waiting, &screen)
+    const came = screen.Drop("finished")
+    if came.IsSome() {
+        const name = came else { "" }
+        state.waiting = without(state.waiting, name)
+        state.finished = without(state.finished, name)
+        state.finished.Push("" + name)
+    }
+    drawPile("Done", state.finished, &screen)
+    screen.End()
+}
+
+fn drawPile(title String, names array.Array<String>, &screen ui.Screen) void {
+    screen.Glide()
+    screen.Card(title)
+    screen.Title(title)
+    for name in names {
+        screen.Key(name)
+        screen.Drag(name)
+        discard screen.Add(ui.Button {
+            Label = "" + name
+            Tokens = ui.ButtonTokens { Fill = .Plain Cut = .Some(0) Pad = 16 }
+        })
+    }
+    screen.End()
+}
+
+fn total(state Example) i32 {
+    state.many * 12 + (3 if state.wrapped else 0)
+}
+
+fn step(&screen ui.Screen, label String, name String) bool {
+    screen.Add(ui.Button {
+        Label = "" + label
+        Name = "" + name
+        Tokens = ui.ButtonTokens { Fill = .Plain Cut = .Some(0) Pad = 0 Height = 40 }
+    })
+}
+
+fn drawOrder(&state Example, &screen ui.Screen) void {
+    const card = ui.Card { Name = "Your order" Tokens = ui.CardTokens { Pad = 26 } }
+    card.Draw(&screen)
+    screen.Title("Your order")
+    screen.Line()
+    screen.Text("Coffee beans, 250 g")
+    screen.Text("$12")
+    screen.End()
+    screen.Line()
+    screen.Text("Bags")
+    screen.Row()
+    if step(&screen, "-", "One bag less") && state.many > 1 {
+        state.many -= 1
+        state.done = false
+    }
+    screen.Key("many")
+    screen.Status(format.I32(state.many))
+    if step(&screen, "+", "One bag more") && state.many < 9 {
+        state.many += 1
+        state.done = false
+    }
+    screen.End()
+    screen.End()
+    if screen.Switch("Gift wrap, $3", &state.wrapped) { state.done = false }
+    screen.Key("total")
+    screen.Line()
+    screen.Text("Total")
+    screen.Status(money(total(state)))
+    screen.End()
+    screen.Key("buy")
+    const buy = if state.done {
+        ui.Button {
+            Label = "Ordered. Order again?"
+            Tokens = ui.ButtonTokens { Fill = .Plain Height = 52 }
+        }
+    } else {
+        ui.Button {
+            Label = "Buy for " + money(total(state))
+            Tokens = ui.ButtonTokens { Effect = .Burst Height = 52 }
+        }
+    }
+    if screen.Add(buy) { state.done = !state.done }
+    screen.End()
+}
+
+fn drawButtons(&screen ui.Screen) void {
+    screen.Row()
+    discard screen.Button("Save")
+    discard screen.Add(ui.Button {
+        Label = "Cancel"
+        Tokens = ui.ButtonTokens { Fill = .Plain }
+    })
+    discard screen.Add(ui.Button {
+        Label = "Delete"
+        Tokens = ui.ButtonTokens { Fill = .Own(ui.Rgb(0xB3261E)) }
+    })
+    screen.End()
+}
+
+fn drawField(&state Example, &screen ui.Screen) void {
+    const empty = state.mail == ""
+    const good = text.Contains(state.mail, "@") && text.Contains(state.mail, ".")
+    const mail = ui.Field { Label = "Email" Hint = "you@example.com" Wrong = !good && !empty }
+    screen.Text("Email")
+    discard mail.Draw(&screen, &state.mail)
+    screen.Status("Write an address" if empty else ("This address looks right" if good else "It needs an @ and a dot"))
+}
+
+fn drawSearch(&state Example, &screen ui.Screen) void {
+    const names = ["Open a file", "Save all", "Change theme", "Split window", "Close"]
+    const keys = ["Ctrl O", "Ctrl S", "Ctrl T", "Ctrl D", "Ctrl W"]
+    discard screen.Field("Search a command", "Search a command", &state.find)
+    const wanted = text.Lower(text.Trim(state.find))
+    screen.Column()
+    var found = false
+    var index usize = 0
+    for name in names {
+        if text.Contains(text.Lower(name), wanted) {
+            found = true
+            screen.Key(name)
+            if screen.Item(name, keys[index]) { state.find = "" + name }
+        }
+        index += 1
+    }
+    if !found { screen.Status("Nothing has this name") }
+    screen.End()
+}
+
+fn drawCalendar(&state Example, &screen ui.Screen) void {
+    screen.Line()
+    screen.Text("January 2027")
+    screen.Status("Day " + format.I32(state.day))
+    screen.End()
+    discard screen.Calendar("January 2027", ["M", "T", "W", "T", "F", "S", "S"], 4, 31, &state.day)
+}
+
+fn before(left Row, right Row, column usize) bool {
+    if column == 1 return left.Price < right.Price
+    if column == 2 return left.Left < right.Left
+    text.Compare(left.Name, right.Name) < 0
+}
+
+fn drawTable(&state Example, &screen ui.Screen) void {
+    const goods = [
+        Row { Name = "Coffee beans" Price = 12 Left = 48 },
+        Row { Name = "Tea" Price = 9 Left = 20 },
+        Row { Name = "Mug" Price = 15 Left = 7 },
+        Row { Name = "Filter" Price = 4 Left = 130 }
+    ]
+    screen.Table("Goods")
+    screen.TableRow()
+    if screen.Head("Item", state.sorted == 0) { state.sorted = 0 }
+    if screen.Head("Price", state.sorted == 1) { state.sorted = 1 }
+    if screen.Head("Left", state.sorted == 2) { state.sorted = 2 }
+    screen.End()
+    var place usize = 0
+    while place < len(goods) {
+        for item in goods {
+            var earlier usize = 0
+            for other in goods { if before(other, item, state.sorted) { earlier += 1 } }
+            if earlier == place {
+                screen.Key(item.Name)
+                screen.TableRow()
+                screen.Cell(item.Name)
+                screen.Cell(money(item.Price))
+                screen.Cell(format.I32(item.Left))
+                screen.End()
+            }
+        }
+        place += 1
+    }
+    screen.End()
+}
+
+fn drawChart(&state Example, &screen ui.Screen) void {
+    const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    const orders = [42, 68, 51, 96, 78, 34, 22]
+    screen.Line()
+    screen.Text("Orders")
+    screen.Status(format.I32(orders[state.bar]) + " on " + days[state.bar])
+    screen.End()
+    discard screen.Bars("Orders this week", ["M", "T", "W", "T", "F", "S", "S"], orders, &state.bar)
+}
+
+fn drawTabs(&state Example, &screen ui.Screen) void {
+    const pages = [
+        "Anna Rossi, designer in Rome.",
+        "Four people share these files.",
+        "The next payment is on 14 January."
+    ]
+    discard screen.Tabs("Account", ["Profile", "Team", "Billing"], &state.page)
+    screen.Text(pages[state.page])
+    screen.End()
+}
+
+fn drawSlider(&state Example, &screen ui.Screen) void {
+    screen.Line()
+    screen.Text("Volume")
+    screen.Key("volume")
+    screen.Status(format.I32(state.volume))
+    screen.End()
+    discard screen.Slider("Volume", &state.volume, 0, 100)
+}
+
+fn drawSwitches(&state Example, &screen ui.Screen) void {
+    discard screen.Switch("Wi-Fi", &state.wifi)
+    discard screen.Switch("Bluetooth", &state.bluetooth)
+    discard screen.Switch("Do not disturb", &state.quiet)
+}
+
+fn drawTasks(&state Example, &screen ui.Screen) void {
+    var done i32 = 0
+    for item in state.tasks { if item.Done { done += 1 } }
+    screen.Line()
+    screen.Text("Before the trip")
+    screen.Status(format.I32(done) + " of 4")
+    screen.End()
+    screen.Progress("Before the trip", done * 25)
+    screen.Column()
+    var index usize = 0
+    while index < len(state.tasks) {
+        const name = "" + state.tasks[index].Name
+        discard screen.Check(name, &state.tasks[index].Done)
+        index += 1
+    }
+    screen.End()
+}
+
+fn drawMenu(&state Example, &screen ui.Screen) void {
+    const names = ["Sort by name", "Sort by date", "Sort by size"]
+    const chosen = screen.Menu(names[state.order], names, &state.open)
+    match chosen {
+        None: {}
+        Some(index): { state.order = index }
+    }
+}
+
+fn drawMessage(&state Example, &screen ui.Screen) void {
+    screen.Row()
+    if screen.Button("Copy link") {
+        state.message = "Link copied"
+        screen.Start("message", 2200)
+    }
+    if screen.Elapsed("message") { state.message = "" }
+    screen.Message(state.message)
+    screen.End()
+}
+
+fn drawEffect(
+    &state Example,
+    &screen ui.Screen,
+    label String,
+    done String,
+    effect ui.Effect,
+    fill ui.Fill
+) void {
+    const shown = if state.done { "" + done } else { "" + label }
+    const button = ui.Button {
+        Label = shown
+        Tokens = ui.ButtonTokens { Fill = fill Effect = effect Height = 60 Pad = 32 }
+    }
+    if screen.Add(button) && done != "" {
+        state.done = true
+        screen.Start("done", 1500)
+    }
+    if screen.Elapsed("done") { state.done = false }
+}
+
+fn drawStrata(&screen ui.Screen) void {
+    screen.Look = ui.Look {
+        Accent = ui.Rgb(0xF3ECE6)
+        OnAccent = ui.Rgb(0x1C0D02)
+        Surface = ui.Rgb(0x2B2E35)
+        Text = ui.Rgb(0xFFFFFF)
+        Line = ui.Rgb(0x2B2E35)
+        Radius = 0
+        Cut = 0
+    }
+    const names = ["Continue", "Load game", "Leave"]
+    var index i32 = 0
+    for name in names {
+        const fill ui.Fill = if index == 0 {.Accent } else {.Plain }
+        const tokens = ui.ButtonTokens { Fill = fill Height = 68 Pad = 26 }
+        discard screen.Add(StrataButton { base = ui.Button { Label = "" + name Tokens = tokens } })
+        index += 1
+    }
+}
+
+fn number(name String) i32 {
+    const digits = browser.Attribute("#lab", 0, name)
+    var value i32 = 0
+    var index u64 = 0
+    while index < text.ByteLen(digits) {
+        const byte = text.ByteAt(digits, index) else { return value }
+        const digit = i32.From(byte) else { return value }
+        value = value * 10 + digit - 48
+        index += 1
+    }
+    value
+}
+
+fn specimen(state Example) ui.Button {
+    const fill ui.Fill = if state.fill == 1 {.Plain } else {
+        if state.fill == 2 {.Own(ui.Rgb(0xCF430C)) } else {.Accent }
+    }
+    ui.Button {
+        Label = "Send"
+        Tokens = ui.ButtonTokens {
+            Fill = fill
+            Radius = .Some(state.radius)
+            Cut = .Some(state.cut)
+            Height = state.height
+            Pad = state.pad
+        }
+    }
+}
+
+// The button that the sliders change. They are another program, which leaves the values on the page.
+fn drawSpecimen(&state Example, &screen ui.Screen) void {
+    if state.live {
+        state.radius = number("data-radius")
+        state.cut = number("data-cut")
+        state.height = number("data-height")
+        state.pad = number("data-pad")
+        const fill = usize.From(number("data-fill")) else { 0 }
+        state.fill = fill
+    }
+    discard screen.Add(specimen(state))
+}
+
+fn drawLab(&state Example, &screen ui.Screen) void {
+    var changed = slide(&screen, "Radius", &state.radius, 0, 60)
+    if slide(&screen, "Cut", &state.cut, 0, 60) { changed = true }
+    if slide(&screen, "Height", &state.height, 44, 120) { changed = true }
+    if slide(&screen, "Pad", &state.pad, 16, 90) { changed = true }
+    screen.Text("Fill")
+    if screen.Choice("Fill", ["Accent", "Plain", "Own color"], &state.fill) { changed = true }
+    if changed { showSpecimen(state) }
+}
+
+fn slide(&screen ui.Screen, name String, &value i32, low i32, high i32) bool {
+    screen.Text(name)
+    screen.Slider(name, &value, low, high)
+}
+
+fn showSpecimen(state Example) void {
+    const fills = [".Accent", ".Plain", ".Own(ui.Rgb(0xCF430C))"]
+    browser.SetAttribute("#lab", 0, "data-radius", format.I32(state.radius))
+    browser.SetAttribute("#lab", 0, "data-cut", format.I32(state.cut))
+    browser.SetAttribute("#lab", 0, "data-height", format.I32(state.height))
+    browser.SetAttribute("#lab", 0, "data-pad", format.I32(state.pad))
+    browser.SetAttribute("#lab", 0, "data-fill", format.Usize(state.fill))
+    browser.SetText("#code-radius", 0, format.I32(state.radius))
+    browser.SetText("#code-height", 0, format.I32(state.height))
+    browser.SetText("#code-cut", 0, format.I32(state.cut))
+    browser.SetText("#code-pad", 0, format.I32(state.pad))
+    browser.SetText("#code-fill", 0, fills[state.fill])
+    ui.Redraw()
+    const alone = ui.NewSession<Example>(newExample("specimen", true), false, draw)
+    browser.SetText("#made", 0, alone.Html())
+}
+
+// The HTML of an example, for the page as it is before its program runs.
+fn Html(name String) String {
+    var session = ui.NewSession<Example>(newExample(name, false), false, draw)
+    session.Html()
+}
+
+fn useTheme(chosen String) void {
+    browser.SetAttribute(".ui-ground", 0, "data-theme", chosen)
+    const dark = browser.MediaMatches("(prefers-color-scheme: dark)")
+    browser.SetAttribute(".ui-ground", 0, "style", lookNamed(chosen, dark).Css())
+    var other i32 = 0
+    while other < browser.Count(".themes .theme-choice") {
+        const same = browser.Attribute(".themes .theme-choice", other, "data-name") == chosen
+        browser.SetAttribute(".themes .theme-choice", other, "aria-pressed", format.Bool(same))
+        other += 1
+    }
+    ui.Redraw()
+}
+
+fn InstallUI() void {
+    if browser.Count(".ui-ground") == 0 return
+    var index i32 = 0
+    while index < browser.Count("[data-ui]") {
+        const name = browser.Attribute("[data-ui]", index, "data-ui")
+        ui.Mount<Example>("[data-ui=\"" + name + "\"]", newExample(name, true), draw)
+        index += 1
+    }
+    browser.OnClickEach(".themes .theme-choice", fn(chosen i32) void {
+        useTheme(browser.Attribute(".themes .theme-choice", chosen, "data-name"))
+    })
+    const dark = "(prefers-color-scheme: dark)"
+    useTheme("night" if browser.MediaMatches(dark) else "day")
+    browser.OnMedia(dark, fn(on bool) void { useTheme("night" if on else "day") })
+}

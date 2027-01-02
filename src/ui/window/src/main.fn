@@ -1,0 +1,47 @@
+package order.example
+
+import foundation.ui
+import foundation.ui.window
+import std.format
+import std.text
+
+struct Order {
+    Bags i32
+    Gift bool
+    Name String
+}
+
+fn draw(&order Order, &screen ui.Screen) void {
+    screen.Card("Your order")
+    discard screen.Field("Name", "Your name", &order.Name)
+    discard screen.Slider("Bags", &order.Bags, 1, 12)
+    discard screen.Switch("Gift wrap", &order.Gift)
+    const price = order.Bags * 13 + (2 if order.Gift else 0)
+    if screen.Button("Add one more bag") && order.Bags < 12 { order.Bags += 1 }
+    screen.Status(format.I32(order.Bags) + " bags for $" + format.I32(price))
+    screen.End()
+}
+
+fn newOrder() Order {
+    Order {
+        Bags = 3
+        Gift = true
+        Name = text.Copy("Ada")
+    }
+}
+
+@target(freestanding)
+extern c fn Page() void as foundation_page {
+    window.Page<Order>(newOrder(), draw)
+}
+
+@target(hosted)
+fn main() i32 {
+    match window.Run<Order>("Your order", 480, 420, $newOrder(), draw) {
+        Ok(last): { return 0 }
+        Err(error): {
+            print(error.Words)
+            return 1
+        }
+    }
+}

@@ -1,7 +1,7 @@
+import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { defineConfig } from 'astro/config';
-import { foundation } from '@foundation-lang/vite';
 
 /* The long films of the series are assets of a release of Strata, because they are too big for a Git repository. The build puts them in the site. FILMS names a folder that has them already. */
 const episodes = 'https://github.com/mirkobrombin/strata/releases/download/hold-on/';
@@ -33,6 +33,10 @@ async function download(url) {
     }
   }
 }
+
+// The plugin comes with the SDK, so its version is that of the compiler.
+const sdk = process.env.FOUNDATION_SDK_ROOT;
+const { foundation } = await import(sdk ? pathToFileURL(`${sdk}/share/foundation/vite/index.mjs`).href : '@foundation-lang/vite');
 
 export default defineConfig({
   integrations: [downloadFilms],
