@@ -103,11 +103,11 @@ fn nativePlannedUnit(
 ) bool {
     const selected = replace machine.cache with .None
     const found = selected else {
-        if nativePlannedLoops(&machine) {
-            irAlignLine(&machine)
-            target.address = machine.stream.len() + 1
-        }
-        return nativeCompileFunction(&machine, &program, &function, input, &target)
+        // Even without a cache the unit is built apart and appended, so that both
+        // ways place it by one rule: the loops its own emitted code kept.
+        const built = nativeBuildUnit(&machine, &program, &function, input) else { return false }
+        var body = built
+        return nativeAppendUnit(&machine, &body, &target, function.sourceSpan.line)
     }
     var cache = found
     const unit = nativeCachedUnit(&machine, &program, &function, id, input, &cache)
@@ -115,18 +115,6 @@ fn nativePlannedUnit(
     const loaded = unit else { return false }
     var body = loaded
     nativeAppendUnit(&machine, &body, &target, function.sourceSpan.line)
-}
-
-fn nativePlannedLoops(&machine nativeMachine) bool {
-    match replace machine.planned with .None {
-        Some(found): {
-            var unit = found
-            const loops = irHasLoops(&unit)
-            machine.planned = .Some(unit)
-            loops
-        }
-        None: { false }
-    }
 }
 
 /// The fingerprint of a function that others hold inlined. It stays the same for
