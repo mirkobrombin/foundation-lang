@@ -17,6 +17,7 @@ struct scannedTokens {
 
 struct scanner {
     source own bytes.Bytes
+    text String
     codes byteTable
     length u64
     offset u64
@@ -52,9 +53,17 @@ fn scanBytes($source own bytes.Bytes, sourceID u64) own scanResult {
 
 fn scanTokens($source own bytes.Bytes, sourceID u64) own scannedTokens {
     const codes = byteTableOf(source)
+    const sourceText = match source.Text() {
+        Err(error): {
+            discard error
+            panic("source text invariant failed")
+        }
+        Ok(found): found
+    }
     const length = codes.length
     var state = own scanner {
         source = source
+        text = sourceText
         codes = codes
         length = length
         offset = 0
@@ -318,7 +327,7 @@ fn identifier(
     while isIdentifierPart(peek(state, 0)) {
         discard advance(&state)
     }
-    const value = slice(state.source, start.offset, state.offset)
+    const value = slice(state.text, start.offset, state.offset)
     token {
         kind = keywordKind(value)
         text = value
@@ -346,7 +355,7 @@ fn number(
         }
         return token {
             kind = .Integer
-            text = slice(state.source, start.offset, state.offset)
+            text = slice(state.text, start.offset, state.offset)
             span = spanFrom(state, start.offset, start.line, start.column)
             leadingSafetyProof = start.leadingSafetyProof
         }
@@ -379,7 +388,7 @@ fn number(
     }
     token {
         kind = kind
-        text = slice(state.source, start.offset, state.offset)
+        text = slice(state.text, start.offset, state.offset)
         span = spanFrom(state, start.offset, start.line, start.column)
         leadingSafetyProof = start.leadingSafetyProof
     }
@@ -824,18 +833,11 @@ fn byteAt(value bytes.Bytes, index u64) u64 {
     }
 }
 
-fn slice(value bytes.Bytes, start u64, end u64) String {
-    const part = match value.Slice(start, end) {
+fn slice(value String, start u64, end u64) String {
+    match text.Slice(value, start, end) {
         Err(error): {
             discard error
             panic("source boundary invariant failed")
-        }
-        Ok(part): part
-    }
-    match part.Text() {
-        Err(error): {
-            discard error
-            panic("source text invariant failed")
         }
         Ok(found): found
     }
