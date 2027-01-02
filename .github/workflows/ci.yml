@@ -13,6 +13,8 @@ on:
 
 env:
   FOUNDATION_CI_PASSES: ${{ inputs.repeat_suite && '3' || '1' }}
+  # The provider jobs run only these tests, so one that needs OpenSSL, SDL, WAMR or GLib has to match.
+  PROVIDER_TESTS: '^(providers|compiler[.]run[.](plugin|c-callback-glib)|runtime[.](plugin|wamr|wasm)|abi[.]wasm|tooling[.]sdk[.]relocated$)'
 
 permissions:
   contents: read
@@ -566,7 +568,7 @@ jobs:
         run: |
           xvfb-run -a ./build/providers/foundationc test providers/sdl --backend llvm
           xvfb-run -a ./build/providers/foundationc test providers/sdl --backend c
-          xvfb-run -a ctest --test-dir build/providers --output-on-failure --parallel 4
+          xvfb-run -a ctest --test-dir build/providers --output-on-failure --parallel 4 -R "$PROVIDER_TESTS"
 
       - name: Keep the pictures of a failed test
         if: failure()
@@ -756,7 +758,7 @@ jobs:
           FOUNDATION_REQUIRE_PICTURES: 1
           FOUNDATION_REQUIRE_READERS: 1
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/build/deps/openssl-3.5.6-prefix/lib:${{ github.workspace }}/build/deps/openssl-3.5.6-prefix/lib64:${{ github.workspace }}/build/deps/sdl-prefix/lib
-        run: ctest --test-dir build/providers --output-on-failure --parallel 4
+        run: ctest --test-dir build/providers --output-on-failure --parallel 4 -R "$PROVIDER_TESTS"
 
       - name: Keep the pictures of a failed test
         if: failure()
@@ -906,7 +908,7 @@ jobs:
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS_PATH=%%i
           call "%VS_PATH%\Common7\Tools\VsDevCmd.bat" -arch=x64
           set "PATH=${{ github.workspace }}\build\deps\openssl-3.5.6-prefix\bin;%PATH%"
-          ctest --test-dir build/providers -C Release --output-on-failure --parallel 4 || exit /b 1
+          ctest --test-dir build/providers -C Release --output-on-failure --parallel 4 -R "%PROVIDER_TESTS%" || exit /b 1
 
       - name: Keep the pictures of a failed test
         if: failure()
