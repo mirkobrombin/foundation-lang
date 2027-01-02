@@ -1,0 +1,131 @@
+package foundation.compiler
+
+fn matchTable(&b irBuilder, cases [u64], wide bool, register u64, other u64) u64 {
+    var order = newWordTable()
+    var bodies = newWordTable()
+    for value in cases {
+        discard order.add(value)
+        discard order.add(bodies.len())
+        discard bodies.add(b.reserve(1, false))
+    }
+    const root = b.block
+    const subject = irSearchSubject { value = irValue { register = register } wide = wide table = true }
+    irSearchMatch(&b, &order, &bodies, subject, 0, u64.From(len(cases)), other)
+    var i u64 = 0
+    while i < bodies.len() {
+        b.begin(bodies.at(i))
+        b.emit(irInstruction { operation = .Return literal = i + 1 })
+        b.finish()
+        i += 1
+    }
+    root
+}
+
+fn matchTestSpan() sourceSpan {
+    sourceSpan { offset = 0 length = 0 line = 1 column = 1 source = 0 }
+}
+
+fn matchLadder(cases [u64], wide bool) irLadders {
+    var b = irBuilder { place = matchTestSpan() }
+    const root = b.reserve(64, false)
+    const other = b.reserve(1, true)
+    const tag = b.register()
+    var block = irBlockAt(&b.unit, root)
+    block.referenced = true
+    b.unit.blocks.set(root, block)
+    b.begin(root)
+    discard matchTable(&b, cases, wide, tag, other)
+    b.begin(other)
+    b.emit(irInstruction { operation = .Return })
+    b.finish()
+    var unit = replace b.unit with irUnit {}
+    irFindLadders(&unit)
+}
+
+test "dense native match dispatches through one entry for every value" {
+    const cases [5]u64 = [0, 1, 2, 3, 4]
+    var table = matchLadder(cases, false)
+    expect(table.rows.len() == 6)
+    expect(table.rows.at(2) == 0)
+    expect(table.rows.at(3) == 5)
+    expect(table.targets.len() == 5)
+    expect(table.targets.at(4) != table.rows.at(4))
+}
+
+test "sparse native match keeps the comparisons" {
+    const cases [5]u64 = [1, 100, 200, 300, 400]
+    var table = matchLadder(cases, false)
+    expect(table.rows.len() == 0)
+}
+
+test "native match sends holes to the wildcard" {
+    const cases [5]u64 = [10, 11, 13, 14, 16]
+    var table = matchLadder(cases, false)
+    expect(table.rows.len() == 6)
+    expect(table.rows.at(2) == 10)
+    expect(table.rows.at(3) == 7)
+    const other = table.rows.at(4)
+    expect(table.targets.at(2) == other)
+    expect(table.targets.at(5) == other)
+    expect(table.targets.at(6) != other)
+}
+
+test "native match covers the ends of the comparison widths" {
+    const low [5]u64 = [0, 1, 2, 3, 4]
+    const high [5]u64 = [0xfffffffffffffffb, 0xfffffffffffffffc, 0xfffffffffffffffd,
+        0xfffffffffffffffe, 0xffffffffffffffff]
+    const narrow [5]u64 = [0xfffffffb, 0xfffffffc, 0xfffffffd, 0xfffffffe, 0xffffffff]
+    var first = matchLadder(low, true)
+    var last = matchLadder(high, true)
+    var short = matchLadder(narrow, false)
+    expect(first.rows.at(2) == low[0])
+    expect(last.rows.at(2) == high[0])
+    expect(short.rows.at(2) == narrow[0])
+    expect(first.targets.len() == 5)
+    expect(last.targets.len() == 5)
+    expect(short.targets.len() == 5)
+}
+
+test "native match covers the ends of narrow integer keys" {
+    // Signed byte and halfword keys are sign extended before their sign bit is flipped.
+    const bases [8]u64 = [0x7fffff80, 0x8000007b, 0x7fff8000, 0x80007ffb, 0, 251, 0, 65531]
+    for base in bases {
+        const cases [5]u64 = [base, base + 1, base + 2, base + 3, base + 4]
+        var table = matchLadder(cases, false)
+        expect(table.rows.at(2) == base)
+        expect(table.targets.len() == 5)
+    }
+}
+
+test "native match accepts adjacent biased keys across signed zero" {
+    const signed [5]u64 = [0x7ffffffffffffffe, 0x7fffffffffffffff, 0x8000000000000000,
+        0x8000000000000001, 0x8000000000000002]
+    var table = matchLadder(signed, true)
+    expect(table.rows.at(2) == signed[0])
+    expect(table.targets.len() == 5)
+}
+
+test "the wildcard can dispatch a nested match or return to the loop head" {
+    var b = irBuilder { place = matchTestSpan() loop = 1 }
+    const root = b.reserve(64, false)
+    const nested = b.reserve(16, false)
+    const tag = b.register()
+    const value = b.register()
+    var block = irBlockAt(&b.unit, root)
+    block.referenced = true
+    b.unit.blocks.set(root, block)
+    b.begin(root)
+    const tags [5]u64 = [0, 1, 2, 3, 5]
+    discard matchTable(&b, tags, false, tag, nested)
+    b.begin(nested)
+    const numbers [5]u64 = [6, 7, 8, 9, 10]
+    discard matchTable(&b, numbers, true, value, root)
+    var unit = replace b.unit with irUnit {}
+    var tables = irFindLadders(&unit)
+    expect(tables.rows.len() == 12)
+    expect(tables.rows.at(4) == nested)
+    expect(tables.targets.at(4) == nested)
+    expect(tables.rows.at(10) == root)
+    expect(tables.gone.at(root) == 0)
+    expect(tables.gone.at(nested) == 0)
+}

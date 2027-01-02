@@ -51,22 +51,87 @@ fn irSelectsByTag(&routes arena<firMatchArm>, &order wordTable) bool {
         routes.restore(i, $arm)
         if !plain || (wildcard && i + 1 != routes.len()) return false
         if !wildcard {
-            // Keep pairs of a variant and its arm in ascending order.
-            var at = order.len()
-            discard order.add(0)
-            discard order.add(0)
-            while at > 0 && order.at(at - 2) > variant {
-                order.set(at, order.at(at - 2))
-                order.set(at + 1, order.at(at - 1))
-                at -= 2
-            }
-            if at > 0 && order.at(at - 2) == variant return false
-            order.set(at, variant)
-            order.set(at + 1, i)
+            if !irOrderMatchArm(&order, variant, i) return false
         }
         i += 1
     }
     true
+}
+
+/// Keep pairs of a case value and its arm in ascending order.
+fn irOrderMatchArm(&order wordTable, value u64, arm u64) bool {
+    var at = order.len()
+    discard order.add(0)
+    discard order.add(0)
+    while at > 0 && order.at(at - 2) > value {
+        order.set(at, order.at(at - 2))
+        order.set(at + 1, order.at(at - 1))
+        at -= 2
+    }
+    if at > 0 && order.at(at - 2) == value return false
+    order.set(at, value)
+    order.set(at + 1, arm)
+    true
+}
+
+struct irMatchNumbers {
+    kind semanticTypeKind
+    bias u64
+}
+
+/// A value match is lowered to a known variant that holds the number.
+fn irOrderMatchNumbers(
+    &function firFunction,
+    &routes arena<firMatchArm>,
+    &order wordTable,
+    tag u64
+) Option<irMatchNumbers> {
+    var kind = semanticTypeKind.Invalid
+    var bias u64 = 0
+    var i u64 = 0
+    while i < routes.len() {
+        const at = i
+        const arm = firMatchArmAt(&routes, at)
+        i += 1
+        if !arm.wildcard && arm.variant != tag continue
+        if monomorphU64Present(arm.guard) return .None
+        if arm.wildcard {
+            if i != routes.len() || monomorphU64Present(arm.pattern) return .None
+            if !irDenseMatch(&order) return .None
+            return .Some(irMatchNumbers { kind = kind bias = bias })
+        }
+        const id = arm.pattern else { return .None }
+        const item = match nativeOperand(&function, id) {
+            Integer(found): found
+            _: { return .None }
+        }
+        const found = firExpressionTypeKind(&function, id)
+        var type = newSemanticType(found)
+        if !isSemanticInteger(&type) return .None
+        if kind == .Invalid {
+            kind = found
+            if semanticSignedKind(kind) { bias = irBit() << (if irWide(kind) { 63 } else { 31 }) }
+        }
+        if kind != found return .None
+        const literal = irLiteral(kind, item) else { return .None }
+        const bits = if irWide(kind) { literal.literal } else { irLow(literal.literal) }
+        if !irOrderMatchArm(&order, bits ^ bias, at) return .None
+    }
+    .None
+}
+
+fn irSearchNumbers(&b irBuilder, place irPlace, numbers irMatchNumbers) irSearchSubject {
+    var value = irPayloadWord(&b, place, numbers.kind)
+    const wide = irWide(numbers.kind)
+    if numbers.bias != 0 {
+        value = b.define(irInstruction {
+            operation = .Xor
+            wide = wide
+            left = value.register
+            literal = numbers.bias
+        })
+    }
+    irSearchSubject { value = value wide = wide table = true }
 }
 
 /// The number that an arm gives when it does nothing else.
@@ -132,12 +197,18 @@ fn irNumberTag(
     true
 }
 
+struct irSearchSubject {
+    value irValue
+    wide bool = false
+    table bool = false
+}
+
 /// Halve the variants from one place in the order to another until few are left.
-fn irSearchTag(
+fn irSearchMatch(
     &b irBuilder,
     &order wordTable,
     &bodies wordTable,
-    tag irValue,
+    subject irSearchSubject,
     from u64,
     until u64,
     missed u64
@@ -150,14 +221,15 @@ fn irSearchTag(
         const limit = order.at(middle * 2)
         irBranch(&b, irComparison {
             condition = 0x82
-            wide = false
-            left = tag
+            wide = subject.wide
+            ladder = subject.table
+            left = subject.value
             right = irValue { literal = limit }
         }, lower, upper)
         b.begin(lower)
-        irSearchTag(&b, &order, &bodies, tag, from, middle, missed)
+        irSearchMatch(&b, &order, &bodies, subject, from, middle, missed)
         b.begin(upper)
-        irSearchTag(&b, &order, &bodies, tag, middle, until, missed)
+        irSearchMatch(&b, &order, &bodies, subject, middle, until, missed)
         return
     }
     var i = from
@@ -168,8 +240,9 @@ fn irSearchTag(
         const next = if i == until { missed } else { b.reserve(weight, false) }
         irBranch(&b, irComparison {
             condition = 0x84
-            wide = false
-            left = tag
+            wide = subject.wide
+            ladder = subject.table
+            left = subject.value
             right = irValue { literal = variant }
         }, body, next)
         if i != until { b.begin(next) }
@@ -178,3 +251,9 @@ fn irSearchTag(
 
 /// Below this many variants the tests stay in the order of the source.
 fn irSearchFrom() u64 { 6 }
+
+/// The cost of the indirect jump is worth paying for a sufficiently dense match.
+fn irDenseMatch(&order wordTable) bool {
+    const count = order.len() / 2
+    count >= 5 && order.at(order.len() - 2) - order.at(0) < count * 2
+}
