@@ -901,12 +901,25 @@ add_custom_target(foundation_selfhost_verify
 add_dependencies(foundation_selfhost_verify foundation_selfhost_bootstrap)
 function(foundation_compiler_tool name)
     set(project "${FOUNDATION_SELFHOST_DIRECTORY}/${name}")
-    set(source "${FOUNDATION_SELFHOST_DIRECTORY}/foundation-${name}.c")
     set(directory "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/${name}")
     set(json "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/ls/ls_json.fn")
     file(GLOB inputs CONFIGURE_DEPENDS "${directory}/*.fn")
+    # Forge hosts translate the tool as they translate the compiler: emit-native in release.
+    # Other hosts keep the C output.
+    set(forge_host OFF)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+        set(forge_host ON)
+    endif()
+    if(forge_host)
+        set(output "${FOUNDATION_SELFHOST_DIRECTORY}/foundation-${name}${CMAKE_C_OUTPUT_EXTENSION}")
+        set(emit emit-native "${project}" -o "${output}" --release)
+    else()
+        set(output "${FOUNDATION_SELFHOST_DIRECTORY}/foundation-${name}.c")
+        set(emit emit-c "${project}" -o "${output}")
+    endif()
     add_custom_command(
-        OUTPUT "${source}"
+        OUTPUT "${output}"
         COMMAND ${CMAKE_COMMAND} -E rm -rf "${project}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${project}"
         COMMAND ${CMAKE_COMMAND} -E copy
@@ -922,11 +935,15 @@ function(foundation_compiler_tool name)
             --target "${FOUNDATION_SELFHOST_TARGET}"
         COMMAND ${CMAKE_COMMAND} -E env
             "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-            $<TARGET_FILE:foundationc> emit-c "${project}" -o "${source}"
+            $<TARGET_FILE:foundationc> ${emit}
         DEPENDS foundationc ${FOUNDATION_SELFHOST_LIBRARY_INPUTS} ${inputs} "${json}"
         VERBATIM
     )
-    add_executable(foundation-${name} "${source}" ${ARGN})
+    if(forge_host)
+        set_source_files_properties("${output}" PROPERTIES
+            EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    endif()
+    add_executable(foundation-${name} "${output}" ${ARGN})
     target_link_libraries(foundation-${name} PRIVATE foundation_runtime)
 endfunction()
 
@@ -970,7 +987,7 @@ function(foundation_libexec_program source_directory build_directory executable)
             "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
             "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
             "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
-            $<TARGET_FILE:foundationc> build "${build_directory}" -o "${executable}"
+            $<TARGET_FILE:foundationc> build "${build_directory}" --release -o "${executable}"
         DEPENDS foundationc foundation_runtime "${source_directory}/foundation.package"
             ${program_sources} ${FOUNDATION_SDK_PACKAGE_SOURCES}
         VERBATIM
@@ -1008,6 +1025,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         RUNTIME_OUTPUT_DIRECTORY "${FOUNDATION_LIBEXEC_DIRECTORY}"
     )
     target_link_libraries(fnsh PRIVATE foundation_runtime foundation_shell_cache m)
+    # The names of local symbols serve no one who installs these.
+    target_link_options(fnsh PRIVATE $<$<CONFIG:Release>:-s>)
 endif()
 add_custom_target(foundation_libexec ALL DEPENDS ${FOUNDATION_LIBEXEC_OUTPUTS})
 
@@ -2135,6 +2154,19 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-sdk-bundle.cmake
     )
     set_tests_properties(tooling.sdk.relocated PROPERTIES
+        SKIP_REGULAR_EXPRESSION "self-hosted compiler is not built"
+    )
+    add_test(
+        NAME tooling.sdk.compact
+        COMMAND ${CMAKE_COMMAND}
+            -DBUILD_DIR=${CMAKE_BINARY_DIR}
+            -DSDK_DIR=${CMAKE_BINARY_DIR}/sdk-compact-test
+            -DEXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
+            -DSELFHOST=$<TARGET_FILE:foundationc>
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-compact-sdk.cmake
+    )
+    set_tests_properties(tooling.sdk.compact PROPERTIES
         SKIP_REGULAR_EXPRESSION "self-hosted compiler is not built"
     )
     add_executable(foundation_runtime_panic_test runtime/tests/panic_trace_test.c)

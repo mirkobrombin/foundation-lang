@@ -130,4 +130,72 @@ endif()
 file(SHA256 "${asset}" digest)
 get_filename_component(asset_name "${asset}" NAME)
 file(WRITE "${asset}.sha256" "${digest}  ${asset_name}\n")
+
+# The compact SDK: the same build without the LLVM library, the editor tools, the
+# bootstrap C and the C toolchain files. Forge is its only backend, and the compiler
+# says so when a build asks for LLVM or C; share/foundation/compact-sdk.txt marks it.
+set(compact_name "${ARCHIVE_NAME}-compact")
+set(compact "${OUTPUT_DIRECTORY}/${compact_name}")
+file(REMOVE_RECURSE "${compact}")
+file(MAKE_DIRECTORY "${compact}/bin" "${compact}/share/foundation")
+foreach(name IN ITEMS "foundationc${EXECUTABLE_SUFFIX}" "foundation${EXECUTABLE_SUFFIX}")
+    if(EXISTS "${staging}/bin/${name}")
+        file(COPY "${staging}/bin/${name}" DESTINATION "${compact}/bin")
+    endif()
+endforeach()
+if(NOT EXISTS "${compact}/bin/foundationc${EXECUTABLE_SUFFIX}")
+    message(FATAL_ERROR "compact SDK is missing its compiler")
+endif()
+foreach(name IN ITEMS "std" "foundation" "LICENSE-MIT" "LICENSE-APACHE")
+    if(EXISTS "${staging}/${name}")
+        file(COPY "${staging}/${name}" DESTINATION "${compact}")
+    endif()
+endforeach()
+file(GLOB compact_runtime
+    "${staging}/runtime/native/*/libfoundation_runtime.a"
+    "${staging}/runtime/native/*/foundation_runtime.lib")
+foreach(archive IN LISTS compact_runtime)
+    get_filename_component(runtime_dir "${archive}" DIRECTORY)
+    get_filename_component(triple "${runtime_dir}" NAME)
+    file(MAKE_DIRECTORY "${compact}/runtime/native/${triple}")
+    file(COPY "${archive}" DESTINATION "${compact}/runtime/native/${triple}")
+endforeach()
+if(NOT compact_runtime)
+    message(FATAL_ERROR "compact SDK is missing its native runtime")
+endif()
+# Programs that declare thread-local or task-local storage read this support file.
+if(EXISTS "${staging}/runtime/local/local.fn")
+    file(MAKE_DIRECTORY "${compact}/runtime/local")
+    file(COPY "${staging}/runtime/local/local.fn" DESTINATION "${compact}/runtime/local")
+endif()
+file(WRITE "${compact}/share/foundation/compact-sdk.txt"
+    "compact Foundation SDK: Forge backend only, no LLVM library and no C toolchain\n")
+
+if(WIN32)
+    set(compact_asset "${OUTPUT_DIRECTORY}/${compact_name}.zip")
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E tar cf "${compact_asset}" --format=zip "${compact_name}"
+        WORKING_DIRECTORY "${OUTPUT_DIRECTORY}"
+        RESULT_VARIABLE compact_status
+        ERROR_VARIABLE compact_error
+    )
+else()
+    set(compact_asset "${OUTPUT_DIRECTORY}/${compact_name}.tar.gz")
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E tar czf "${compact_asset}" "${compact_name}"
+        WORKING_DIRECTORY "${OUTPUT_DIRECTORY}"
+        RESULT_VARIABLE compact_status
+        ERROR_VARIABLE compact_error
+    )
+endif()
+if(NOT compact_status EQUAL 0)
+    message(FATAL_ERROR "compact SDK archive failed:\n${compact_error}")
+endif()
+
+file(SHA256 "${compact_asset}" compact_digest)
+get_filename_component(compact_asset_name "${compact_asset}" NAME)
+file(WRITE "${compact_asset}.sha256" "${compact_digest}  ${compact_asset_name}\n")
+file(REMOVE_RECURSE "${compact}")
+message(STATUS "compact SDK: ${compact_asset_name}")
+
 file(REMOVE_RECURSE "${staging}")
