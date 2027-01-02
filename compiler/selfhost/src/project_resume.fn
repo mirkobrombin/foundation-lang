@@ -587,10 +587,9 @@ fn resumeChoose(&resume programResume, &program firProgram, &plan resumeEdit) vo
         const place = resumeWord(&resume.places, source)
         const all = source < plan.gone.len() && plan.gone.at(source)
         const plain = !function.closure && !function.argued
-        const numbered = function.closure || optionStringPresent(copyFirStringOption(function.testName))
         hidden.set(i, !plain)
         near.set(i, all || !plain || resumeFits(&function))
-        if all || numbered && place != source + 1 || function.hasBody && place != 0 &&
+        if all || function.hasBody && place != 0 &&
             resumeInside(&plan.changed, place - 1, function.sourceSpan.line, !function.closure) {
             resume.again.set(i, true)
             resume.edited.set(i, true)
@@ -880,7 +879,11 @@ fn resumeKeepBodies(
         const free = text.IsEmpty(taken.ownerType)
         discard list.order.add(offsets.at(i) / 1048576)
         discard list.ids.add(id)
-        discard list.names.add(nameIn(if free { packageHash(taken.packageName) } else { 0 }, packageHash(simple)))
+        // No text calls a test, whose own name ends in a number.
+        const home = if optionStringPresent(copyFirStringOption(taken.testName)) {
+            packageHash("test " + taken.name)
+        } else { if free { packageHash(taken.packageName) } else { 0 } }
+        discard list.names.add(nameIn(home, packageHash(simple)))
         discard list.fixed.add(!free && (simple == "drop" || simple == "Next"))
         discard list.keep.add(false)
         discard list.read.add(false)
