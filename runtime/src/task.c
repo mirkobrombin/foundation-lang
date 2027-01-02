@@ -109,6 +109,9 @@ static FDN_THREAD_LOCAL size_t fdn_supervisor_count;
 static FDN_THREAD_LOCAL fdn_task_wait_fn fdn_task_wait_source;
 static FDN_THREAD_LOCAL fdn_task_interrupt_fn fdn_task_wait_interrupt;
 static FDN_THREAD_LOCAL void *fdn_task_wait_context;
+static FDN_THREAD_LOCAL fdn_task *fdn_task_held;
+static FDN_THREAD_LOCAL fdn_task_start_fn fdn_task_held_start;
+static FDN_THREAD_LOCAL void *fdn_task_held_context;
 
 static void fdn_task_wake_local(fdn_task *task, unsigned int status);
 
@@ -472,6 +475,37 @@ bool fdn_task_step_in_place(void) {
 
 static void fdn_task_step(fdn_task *task);
 
+static void fdn_task_start_held(bool alone) {
+    const fdn_task_start_fn start = fdn_task_held_start;
+    fdn_task_held = NULL;
+    fdn_task_held_start = NULL;
+    start(fdn_task_held_context, alone);
+}
+
+void fdn_task_hold(fdn_task *task, fdn_task_start_fn start, void *context) {
+    if (fdn_task_held != NULL) fdn_task_start_held(false);
+    fdn_task_held = task;
+    fdn_task_held_start = start;
+    fdn_task_held_context = context;
+}
+
+/* Every task of this thread waits for the held one, no timer runs, and no source but the mailbox
+   and the one of the work is open. */
+static bool fdn_task_held_alone(bool has_deadline) {
+    size_t waiting = 0;
+    size_t sources = 0;
+    if (has_deadline || fdn_task_current != NULL || fdn_task_transfer_target != NULL ||
+        fdn_task_wait_source != NULL || fdn_task_cancellation_check != NULL) {
+        return false;
+    }
+    for (const fdn_task *task = fdn_task_held; task != NULL; task = task->waiter) ++waiting;
+    for (const fdn_task_external_source *source = fdn_task_external_current->sources;
+         source != NULL; source = source->next) {
+        ++sources;
+    }
+    return waiting == fdn_task_count && sources == 2;
+}
+
 static void fdn_task_run_one(void) {
     fdn_task_place_steps = 0;
     if (++fdn_task_turns >= FDN_TASK_BUSY_TURNS) {
@@ -491,6 +525,9 @@ static void fdn_task_run_one(void) {
         }
         if (fdn_task_poll_idle_sources()) {
             task = fdn_task_dequeue();
+        } else if (fdn_task_held != NULL) {
+            fdn_task_start_held(fdn_task_held_alone(has_deadline));
+            task = fdn_task_dequeue();
         } else if (fdn_task_external_current != NULL) {
             fdn_task_external_wait(has_deadline, deadline);
             if (fdn_task_poll_idle_sources()) {
@@ -509,6 +546,7 @@ static void fdn_task_run_one(void) {
             fdn_panic_cstr("task executor made no progress");
         }
     }
+    if (fdn_task_held != NULL) fdn_task_start_held(false);
     fdn_task_step(task);
 }
 
@@ -574,6 +612,7 @@ static void fdn_task_run_turns(fdn_task *target) {
         fdn_task_poll_transfer_cancellation();
         fdn_task_run_one();
     }
+    if (fdn_task_held != NULL) fdn_task_start_held(false);
 }
 
 /* A trace of any task that runs meanwhile goes on with the code that waits here. */

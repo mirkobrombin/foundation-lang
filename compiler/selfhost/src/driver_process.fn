@@ -86,6 +86,13 @@ fn compilerAddReleaseLink(
     compilerAddArgument(&command, "-Wl,--strip-all")
 }
 
+/// Leave out what the program does not reach of an archive that keeps each function in a section.
+fn compilerAddReachedOnly(&command process.Command, &target compilerBuildTarget, archive String) bool {
+    if text.IsEmpty(archive) || target.cross || target.toolchain || target.sharedRuntime ||
+        !sameTarget(target.platform, .Linux) return true
+    compilerAddArgument(&command, "-Wl,--gc-sections")
+}
+
 fn newCompilerNativeOptions() own compilerNativeOptions {
     own compilerNativeOptions {
         backend = compilerDefaultBackend()
@@ -751,6 +758,7 @@ fn compileGeneratedProgram(
     ) || !compilerAddNativeInputs(&command, generated, &options.companion.objects) ||
         (!text.IsEmpty(runtimeArchive) &&
         !compilerAddArgument(&command, path.Normalize(runtimeArchive))) ||
+        !compilerAddReachedOnly(&command, &target, runtimeArchive) ||
         !compilerAddTargetPlatformLinks(&command, &target) {
         return 1
     }

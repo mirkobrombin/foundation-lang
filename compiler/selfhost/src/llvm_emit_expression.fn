@@ -742,6 +742,108 @@ fn llvmEmitSequenceParts(
     llvmSequenceParts { data = data length = length }
 }
 
+fn llvmLocalIndexPart(value firExpressionValue) bool {
+    match value {
+        Local(_): true
+        Read(_): true
+        _: false
+    }
+}
+
+fn llvmIndexOffset(
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    &sequence semanticType
+) Option<firBinaryExpression> {
+    if firProofOf(&function, id).fits return .None
+    if llvmExpressionTypeAt(&function, id).kind != .Usize return .None
+    const binary = match llvmCountExpression(&function, id) {
+        Binary(found): found
+        _: { return .None }
+    }
+    if !llvmLocalIndexPart(llvmCountExpression(&function, binary.left)) return .None
+    match binary.operation {
+        Add: {
+            if sequence.kind != .Slice ||
+                !llvmLocalIndexPart(llvmCountExpression(&function, binary.right)) return .None
+            return .Some(binary)
+        }
+        Subtract: {
+            if sequence.kind != .Array || sequence.declaration == 0 return .None
+        }
+        _: { return .None }
+    }
+    const amount = match llvmCountExpression(&function, binary.right) {
+        Integer(found): found
+        _: { return .None }
+    }
+    const limit u64 = if program.pointerBits == 32 { 4294967295 } else { 0xFFFFFFFFFFFFFFFF }
+    if sequence.declaration - 1 > limit return .None
+    if amount.negative || amount.magnitude > limit - (sequence.declaration - 1) return .None
+    .Some(binary)
+}
+
+fn llvmEmitIndexOffset(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    binary firBinaryExpression,
+    span sourceSpan,
+    length String
+) llvmEmittedValue {
+    const outerLine = state.locationLine
+    const outerColumn = state.locationColumn
+    llvmSetLocation(&state, span)
+    var left = llvmEmitExpression(&builder, &module, &program, &function, &state, binary.left)
+    var right = llvmEmitExpression(&builder, &module, &program, &function, &state, binary.right)
+    const base = llvmEnsureValue(&program, &builder, &state, &left)
+    const offset = llvmEnsureValue(&program, &builder, &state, &right)
+    var size = usizeSemanticType()
+    const adds = match binary.operation { Add: true _: false }
+    const index = llvmEmitIntegerInstruction(&program, &builder, &state,
+        if adds { "add" } else { "sub" }, &size, base, offset)
+    state.locationLine = outerLine
+    state.locationColumn = outerColumn
+    const outside = if adds {
+        // A base at or above the length has no room for any offset.
+        const word = llvmSizeType(&program)
+        const symbol = "llvm.usub.sat." + word
+        llvmRequireExternal(&module, symbol, word + " @" + symbol + "(" + word + ", " + word + ")")
+        const room = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, room + " = call " + word + " @" + symbol +
+            "(" + word + " " + length + ", " + word + " " + base + ")")
+        llvmEmitCompare(&program, &builder, &state, "uge", &size, offset, room)
+    } else {
+        // A wrapped offset is at least max - offset + 1, outside this array.
+        llvmEmitCompare(&program, &builder, &state, "uge", &size, index, length)
+    }
+    const failure = llvmNextBlock(&state, "index.offset.failed")
+    const passed = llvmNextBlock(&state, "index.offset.passed")
+    llvmRequireExternal(&module, "llvm.expect.i1", "i1 @llvm.expect.i1(i1, i1)")
+    const expected = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, expected +
+        " = call i1 @llvm.expect.i1(i1 " + outside + ", i1 false)")
+    llvmConditionalBranch(&builder, &state, expected, failure, passed)
+    llvmBlock(&builder, &state, failure)
+    llvmSetLocation(&state, span)
+    const wrapped = if adds {
+        llvmEmitCompare(&program, &builder, &state, "ult", &size, index, base)
+    } else {
+        llvmEmitCompare(&program, &builder, &state, "ult", &size, base, offset)
+    }
+    llvmEmitFailureCheck(&builder, &module, &state, wrapped, firIntegerOverflow(.Usize))
+    state.locationLine = outerLine
+    state.locationColumn = outerColumn
+    llvmEmitFailureCheck(&builder, &module, &state, "true", "index out of bounds")
+    llvmInstruction(&builder, &state, "unreachable")
+    state.terminated = true
+    llvmBlock(&builder, &state, passed)
+    llvmEmitted(index, usizeSemanticType(), false, false)
+}
+
 fn llvmEmitIndexExpression(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -761,27 +863,40 @@ fn llvmEmitIndexExpression(
         const address = llvmEnsureAddress(&program, &builder, &state, &base)
         state.construction.initialized(indexValue.base, address, 1)
     }
-    var emittedIndex = llvmEmitExpression(&builder, &module, &program,
-        &function, &state, indexValue.index)
+    var sequence = llvmExpressionTypeAt(&function, indexValue.base)
+    var baseType = copySemanticType(&sequence)
+    const offset = if !proved && module.shortByteOperations && !state.checkedShellCell {
+        llvmIndexOffset(&program, &function, indexValue.index, &sequence)
+    } else { .None }
+    var parts = llvmSequenceParts { data = "" length = "" }
+    var emittedIndex = match offset {
+        Some(binary): {
+            // The index operands only read locals, so they cannot change the sequence.
+            parts = llvmEmitSequenceParts(&program, &builder, &state, &base, &sequence)
+            const span = firExpressionSpan(&function, indexValue.index)
+            llvmEmitIndexOffset(&builder, &module, &program, &function, &state, binary,
+                span, parts.length)
+        }
+        None: llvmEmitExpression(&builder, &module, &program, &function, &state, indexValue.index)
+    }
     state.construction.complete(mark)
     if emittedIndex.diverges return emittedIndex
     const index = llvmEnsureValue(&program, &builder, &state, &emittedIndex)
-    var sequence = llvmExpressionTypeAt(&function, indexValue.base)
-    var baseType = copySemanticType(&sequence)
     const operation = firIndexAccess(&program, &function, indexValue, &baseType, &valueType)
-    const llvmSequenceParts { data length } =
-        llvmEmitSequenceParts(&program, &builder, &state, &base, &sequence)
-    if !proved {
-        llvmEmitBoundsCheck(&program, &builder, &module, &state, index, length)
+    if offset.IsNone() {
+        parts = llvmEmitSequenceParts(&program, &builder, &state, &base, &sequence)
+        if !proved {
+            llvmEmitBoundsCheck(&program, &builder, &module, &state, index, parts.length)
+        }
     }
     const result = if sequence.kind == .Array {
         llvmArrayElementAddress(
-            &builder, &program, &state, data, &sequence, index)
+            &builder, &program, &state, parts.data, &sequence, index)
     } else {
         var element = semanticTypeArgument(&sequence, 0)
         llvmPointerElementAddress(
             &program,
-            &builder, &state, data, &element, index)
+            &builder, &state, parts.data, &element, index)
     }
     llvmNoteElement(&function, &state, indexValue.base, result)
     if match operation { Address: true _: false } {

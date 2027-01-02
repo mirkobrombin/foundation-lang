@@ -77,4 +77,9 @@ void foundation_runtime_string_builder_take(uint64_t handle, size_t size);
     } while (0)
 #endif
 
+/* Watch the stack of a thread that the runtime started, in a program that asked for it. What enter
+   returns belongs to leave. */
+void *fdn_stack_thread_enter(void);
+void fdn_stack_thread_leave(void *spare);
+
 #endif

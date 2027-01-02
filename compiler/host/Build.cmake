@@ -70,6 +70,7 @@ else()
 endif()
 
 add_executable(foundationc "${generated}"
+    compiler/src/build_helpers.c
     compiler/src/companion_process.c
     compiler/src/native_state.c
     compiler/src/object_file.c

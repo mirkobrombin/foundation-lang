@@ -1,0 +1,83 @@
+fn total(values [i32]) i32 {
+    var sum = 0
+    for v in values { sum = sum + v }
+    sum
+}
+
+fn addAll(&items [i32]) i32 {
+    total(items)
+}
+
+struct Item {
+    key i32
+}
+
+fn keySum(items [Item]) i32 {
+    var sum = 0
+    for item in items { sum = sum + item.key }
+    sum
+}
+
+fn keysAll(&items [Item]) i32 {
+    keySum(items)
+}
+
+fn count<T>(values [T]) usize {
+    len(values)
+}
+
+fn countEdit(&items [i32]) usize {
+    count(items)
+}
+
+fn rowSum(rows [[3]i32]) i32 {
+    var sum = 0
+    for row in rows { sum = sum + row[0] }
+    sum
+}
+
+fn rowsEdit(&rows [[3]i32]) i32 {
+    rowSum(rows)
+}
+
+struct Bag {
+    numbers own [3]i32
+
+    fn sumFrom(&self, extra [i32]) i32 {
+        var sum = 0
+        for v in extra { sum = sum + v }
+        sum
+    }
+}
+
+fn methodCall(&bag Bag, &items [i32]) i32 {
+    bag.sumFrom(items)
+}
+
+task runTask() i32 {
+    var numbers = [1, 2, 3]
+    const add = fn(&items [i32]) i32 {
+        total(items)
+    }
+    add(&numbers)
+}
+
+fn main() i32 {
+    var numbers = [1, 2, 3]
+    if addAll(&numbers) != 6 return 1
+    var items = [Item { key = 1 }, Item { key = 2 }]
+    if keysAll(&items) != 3 return 2
+    if countEdit(&numbers) != 3 return 3
+    var rows = [[1, 2, 3], [4, 5, 6]]
+    if rowsEdit(&rows) != 5 return 4
+    var bag = Bag { numbers = own [1, 2, 3] }
+    if methodCall(&bag, &numbers) != 6 return 5
+    const add = fn(&items [i32]) i32 {
+        total(items)
+    }
+    if add(&numbers) != 6 return 6
+    const pending = spawn runTask()
+    if $pending.wait() != 6 return 7
+    print("ok")
+    0
+}

@@ -150,6 +150,10 @@ add_library(foundation_runtime STATIC
     runtime/src/plugin_sandbox.c
 )
 target_include_directories(foundation_runtime PUBLIC runtime/include)
+# A program takes only the functions and the data of the runtime that it reaches.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_options(foundation_runtime PRIVATE -ffunction-sections -fdata-sections)
+endif()
 target_link_libraries(foundation_runtime PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
     target_link_libraries(foundation_runtime PUBLIC util)
@@ -898,12 +902,25 @@ add_custom_target(foundation_selfhost_verify
 add_dependencies(foundation_selfhost_verify foundation_selfhost_bootstrap)
 function(foundation_compiler_tool name)
     set(project "${FOUNDATION_SELFHOST_DIRECTORY}/${name}")
-    set(source "${FOUNDATION_SELFHOST_DIRECTORY}/foundation-${name}.c")
     set(directory "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/${name}")
     set(json "${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost/ls/ls_json.fn")
     file(GLOB inputs CONFIGURE_DEPENDS "${directory}/*.fn")
+    # Forge hosts translate the tool as they translate the compiler: emit-native in release.
+    # Other hosts keep the C output.
+    set(forge_host OFF)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+        set(forge_host ON)
+    endif()
+    if(forge_host)
+        set(output "${FOUNDATION_SELFHOST_DIRECTORY}/foundation-${name}${CMAKE_C_OUTPUT_EXTENSION}")
+        set(emit emit-native "${project}" -o "${output}" --release)
+    else()
+        set(output "${FOUNDATION_SELFHOST_DIRECTORY}/foundation-${name}.c")
+        set(emit emit-c "${project}" -o "${output}")
+    endif()
     add_custom_command(
-        OUTPUT "${source}"
+        OUTPUT "${output}"
         COMMAND ${CMAKE_COMMAND} -E rm -rf "${project}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${project}"
         COMMAND ${CMAKE_COMMAND} -E copy
@@ -919,11 +936,15 @@ function(foundation_compiler_tool name)
             --target "${FOUNDATION_SELFHOST_TARGET}"
         COMMAND ${CMAKE_COMMAND} -E env
             "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-            $<TARGET_FILE:foundationc> emit-c "${project}" -o "${source}"
+            $<TARGET_FILE:foundationc> ${emit}
         DEPENDS foundationc ${FOUNDATION_SELFHOST_LIBRARY_INPUTS} ${inputs} "${json}"
         VERBATIM
     )
-    add_executable(foundation-${name} "${source}" ${ARGN})
+    if(forge_host)
+        set_source_files_properties("${output}" PROPERTIES
+            EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    endif()
+    add_executable(foundation-${name} "${output}" ${ARGN})
     target_link_libraries(foundation-${name} PRIVATE foundation_runtime)
 endfunction()
 
@@ -967,7 +988,7 @@ function(foundation_libexec_program source_directory build_directory executable)
             "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
             "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
             "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
-            $<TARGET_FILE:foundationc> build "${build_directory}" -o "${executable}"
+            $<TARGET_FILE:foundationc> build "${build_directory}" --release -o "${executable}"
         DEPENDS foundationc foundation_runtime "${source_directory}/foundation.package"
             ${program_sources} ${FOUNDATION_SDK_PACKAGE_SOURCES}
         VERBATIM
@@ -1005,6 +1026,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         RUNTIME_OUTPUT_DIRECTORY "${FOUNDATION_LIBEXEC_DIRECTORY}"
     )
     target_link_libraries(fnsh PRIVATE foundation_runtime foundation_shell_cache m)
+    # The names of local symbols serve no one who installs these.
+    target_link_options(fnsh PRIVATE $<$<CONFIG:Release>:-s>)
 endif()
 add_custom_target(foundation_libexec ALL DEPENDS ${FOUNDATION_LIBEXEC_OUTPUTS})
 
@@ -2134,6 +2157,19 @@ if(BUILD_TESTING)
     set_tests_properties(tooling.sdk.relocated PROPERTIES
         SKIP_REGULAR_EXPRESSION "self-hosted compiler is not built"
     )
+    add_test(
+        NAME tooling.sdk.compact
+        COMMAND ${CMAKE_COMMAND}
+            -DBUILD_DIR=${CMAKE_BINARY_DIR}
+            -DSDK_DIR=${CMAKE_BINARY_DIR}/sdk-compact-test
+            -DEXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
+            -DSELFHOST=$<TARGET_FILE:foundationc>
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-compact-sdk.cmake
+    )
+    set_tests_properties(tooling.sdk.compact PROPERTIES
+        SKIP_REGULAR_EXPRESSION "self-hosted compiler is not built"
+    )
     add_executable(foundation_runtime_panic_test runtime/tests/panic_trace_test.c)
     target_link_libraries(foundation_runtime_panic_test PRIVATE foundation_runtime)
     add_executable(foundation_runtime_allocation_test runtime/tests/allocation_panic_test.c)
@@ -2215,6 +2251,10 @@ if(BUILD_TESTING)
     target_link_libraries(foundation_runtime_channel_test PRIVATE foundation_runtime)
     add_executable(foundation_runtime_blocking_test runtime/tests/blocking_test.c)
     target_link_libraries(foundation_runtime_blocking_test PRIVATE foundation_runtime)
+    add_executable(foundation_runtime_stack_test runtime/tests/stack_test.c)
+    target_link_libraries(foundation_runtime_stack_test PRIVATE foundation_runtime)
+    add_executable(foundation_runtime_panic_output_test runtime/tests/panic_output_test.c)
+    target_link_libraries(foundation_runtime_panic_output_test PRIVATE foundation_runtime)
 
     # These tests use assert for both checks and calls that exercise the runtime.
     if(MSVC)
@@ -2229,6 +2269,8 @@ if(BUILD_TESTING)
         foundation_runtime_cancellation_test
         foundation_runtime_channel_test
         foundation_runtime_blocking_test
+        foundation_runtime_stack_test
+        foundation_runtime_panic_output_test
     )
         target_compile_options(${runtime_assert_test} PRIVATE ${foundation_assert_option})
     endforeach()
@@ -2447,6 +2489,7 @@ if(BUILD_TESTING)
                 foundation_runtime_cancellation_test
                 foundation_runtime_channel_test
                 foundation_runtime_blocking_test
+                foundation_runtime_stack_test
                 foundation_runtime_pool_test
                 foundation_runtime_reactor_test
                 foundation_runtime_resiliency_test
@@ -2725,6 +2768,8 @@ if(BUILD_TESTING)
     add_test(NAME runtime.cancellation COMMAND foundation_runtime_cancellation_test)
     add_test(NAME runtime.channel COMMAND foundation_runtime_channel_test)
     add_test(NAME runtime.blocking COMMAND foundation_runtime_blocking_test)
+    add_test(NAME runtime.stack COMMAND foundation_runtime_stack_test)
+    add_test(NAME runtime.panic-output COMMAND foundation_runtime_panic_output_test)
     add_test(NAME runtime.pool COMMAND foundation_runtime_pool_test)
     add_test(NAME runtime.reactor COMMAND foundation_runtime_reactor_test)
     add_test(NAME runtime.resiliency COMMAND foundation_runtime_resiliency_test)
@@ -3677,15 +3722,18 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-helpers-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-helpers.cmake
         )
-        add_test(
-            NAME compiler.emit.resume-bodies
-            COMMAND ${CMAKE_COMMAND}
-                -DCOMPILER=$<TARGET_FILE:foundationc>
-                -DCC=${CMAKE_C_COMPILER}
-                -DRUNTIME=$<TARGET_FILE:foundation_runtime>
-                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/resume-bodies-test
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-resume-bodies.cmake
-        )
+        # A build goes on from the one before only on x86-64.
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+            add_test(
+                NAME compiler.emit.resume-bodies
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DCC=${CMAKE_C_COMPILER}
+                    -DRUNTIME=$<TARGET_FILE:foundation_runtime>
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/resume-bodies-test
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-resume-bodies.cmake
+            )
+        endif()
         if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             add_test(
                 NAME compiler.emit.native-bitcode
@@ -3707,6 +3755,7 @@ if(BUILD_TESTING)
                     -DCOMPILER=$<TARGET_FILE:foundationc>
                     -DCC=${CMAKE_C_COMPILER}
                     -DDIRECT=${native_runtime_direct}
+                    -DREACHED=$<PLATFORM_ID:Linux>
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/hello.fn
                     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-runtime-test
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-runtime.cmake
@@ -3766,6 +3815,17 @@ if(BUILD_TESTING)
                         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
                 )
             endforeach()
+        endforeach()
+        foreach(slice_backend forge llvm c)
+            add_test(
+                NAME compiler.run.slice-loan-view.${slice_backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/slice-loan-view.fn
+                    -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/slice-loan-view.out
+                    -DBACKEND=${slice_backend}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+            )
         endforeach()
         add_test(
             NAME tooling.test.cli.forge
@@ -9535,6 +9595,24 @@ if(BUILD_TESTING)
             )
         endforeach()
         add_test(
+            NAME compiler.debug.forwarders-llvm
+            COMMAND ${CMAKE_COMMAND}
+                -DBACKEND=llvm
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/debug/forwarders.fn
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/debug-forwarders-llvm-test
+                -DGDB=${FOUNDATION_GDB}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-debug-forwarders.cmake
+        )
+        add_test(
+            NAME compiler.debug.chain-build
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/debug-chain-build-test
+                -DTIMEOUT=10
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-debug-chain-build.cmake
+        )
+        add_test(
             NAME compiler.debug.gdb
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
@@ -9603,7 +9681,9 @@ if(BUILD_TESTING)
             accept/large-values accept/large-literals accept/last-steps
             accept/sequence-temporaries accept/text-parts
             accept/function-options accept/raw-nodes accept/unicode
+            accept/contract-small-owners accept/contract-block-moves
             accept/loop-jumps accept/float-loops accept/index-checks
+            accept/match-tables
             accept/large-divisors accept/call-words-floats accept/capture-large-enum accept/address-in-place accept/short-if-tail accept/wide-loops accept/bounded-sums accept/word-loops accept/kept-lists accept/taken-values accept/narrow-loops accept/short-rounds accept/shared-values accept/paired-rounds accept/known-choices accept/zero-factor accept/array-limits accept/counted-loops accept/text-lengths accept/falling-index accept/float-pairs accept/float-operands accept/own-options accept/frame-calls accept/compound-self accept/nested-indices accept/meeting-limits accept/marked-pages accept/serializer-direct accept/serializer-tree
             accept/unpacked-pairs accept/asked-ranges accept/values-in-place accept/multiplied-rows accept/number-chains accept/calls-back accept/counted-answers accept/large-values-moved accept/copied-values accept/chosen-assignments accept/list-copies accept/captured-payload accept/captured-names accept/select-without-delay accept/range selfhost/once-closure selfhost/temporary-places
             selfhost/transferable-once-closure
@@ -9620,17 +9700,55 @@ if(BUILD_TESTING)
         if(program_name MATCHES "^(address-in-place|float-conversions|unicode)$")
             set(program_unchecked ON)
         endif()
+        set(program_release OFF)
+        if(program_name STREQUAL "contract-small-owners" OR program_name STREQUAL "contract-block-moves")
+            set(program_release ON)
+        endif()
         add_test(
             NAME compiler.run.backends-agree.${program_name}
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
                 -DSOURCES=${program_source}
                 -DUNCHECKED=${program_unchecked}
+                -DRELEASE=${program_release}
                 -DBACKENDS=${agreement_backends}
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/${program_name}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
         )
     endforeach()
+    add_test(
+        NAME compiler.run.index-sum-traces
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/index-sums.fn
+            -DMODES=wrap,beyond,both,last,empty,emptywrap,below,diffok,diffbeyond,again,store,array,arraywrap
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/index-sum-traces-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    add_test(
+        NAME compiler.run.backends-agree.checked-helper
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/checked-helper.fn
+            -DBACKENDS=${agreement_backends}
+            -DMODES=bad
+            -DPANIC_FRAME=main.Table.put
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/checked-helper
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    add_test(
+        NAME compiler.run.backends-agree.fixed-index-offset
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/fixed-index-offset.fn
+            -DBACKENDS=${agreement_backends}
+            -DMODES=underflow,outside
+            -DRELEASE=ON
+            -DIGNORE_PANIC_POSITION=ON
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/fixed-index-offset
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
     file(GLOB form_programs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/forms/*.fn")
     set(form_names reject panic)
     foreach(form_program IN LISTS form_programs)
@@ -9864,6 +9982,33 @@ if(BUILD_TESTING)
                 -DSUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-release-build.cmake
         )
+        if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$")
+            set(stack_text OFF)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                set(stack_text ON)
+            endif()
+            add_test(
+                NAME compiler.run.stack-used-up-${backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DDIRECTORY=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/stack
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/stack-used-up-${backend}-test
+                    -DBACKEND=${backend}
+                    -DKEEPS_TEXT=${stack_text}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-stack-used-up.cmake
+            )
+            if(stack_text)
+                add_test(
+                    NAME compiler.run.panic-keeps-output-${backend}
+                    COMMAND ${CMAKE_COMMAND}
+                        -DCOMPILER=$<TARGET_FILE:foundationc>
+                        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/panic/output/printed-lines.fn
+                        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/panic-keeps-output-${backend}-test
+                        -DBACKEND=${backend}
+                        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-panic-keeps-output.cmake
+                )
+            endif()
+        endif()
     endforeach()
     foreach(backend IN ITEMS c llvm)
         add_test(
@@ -10271,6 +10416,16 @@ if(BUILD_TESTING)
                 -DC_COMPILER=${CMAKE_C_COMPILER}
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/tasks.fn
                 -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/tasks.c
+                -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-warnings.cmake
+        )
+        add_test(
+            NAME compiler.emit-c.slice-loan-view
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DC_COMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/slice-loan-view.fn
+                -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/slice-loan-view.c
                 -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-warnings.cmake
         )

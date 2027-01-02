@@ -912,3 +912,616 @@ fn irDropChecks(&unit irUnit) bool {
     }
     decided
 }
+
+/// The sites of one unit where a sum that still traps its overflow and the bound that reads
+/// what it wrote stand one after another in a block, and what becomes of each site: whether
+/// its two checks join into one branch, and the register its room stands in where the room is
+/// computed ahead of a loop.
+struct irSumSites {
+    block wordTable = newWordTable()
+    sum wordTable = newWordTable()
+    bound wordTable = newWordTable()
+    room wordTable = newWordTable()
+    fuse wordTable = newWordTable()
+}
+
+/// Collect the pairs of one block without changing anything: a sum that still traps its
+/// overflow and the bound that reads what it wrote, with nothing between them that writes or
+/// reads what the joined check reads, nor fails on its own, or the panic of today would move
+/// behind another one. The writers table holds the latest writer of each register in this
+/// block, one plus its place, so that no place stands for none; the registers it names go
+/// into the touched table, to be cleared behind the block.
+fn irCollectBlockSums(&unit irUnit, id u64, &sites irSumSites, &writers wordTable, &touched wordTable) void {
+    const block = irReadBlock(&unit, id)
+    if block.start == block.end return
+    var sums = newWordTable()
+    var at = block.start
+    while at < block.end {
+        const here = at
+        const item = irReadInstruction(&unit, here)
+        at += 1
+        if match item.operation { Check: true _: false } &&
+            item.trap == 0x83 && item.wide && !item.signed && !item.real && !item.memory &&
+            item.width == 8 && item.left != 0 && item.site != 0 && here != block.end - 1 &&
+            !(item.right != 0 && item.literal != 0) && !(item.right == 0 && item.literal == 0) {
+            const written = writers.at(item.left)
+            if written != 0 {
+                const sum = written - 1
+                const begun = irReadInstruction(&unit, sum)
+                // The latest word that wrote what the bound reads must be a sum that still
+                // traps, and must not write one of its own operands, or the room would read
+                // the result instead.
+                if match begun.operation { Add: true Subtract: true _: false } &&
+                    begun.trap == 0x82 && begun.wide && !begun.signed && !begun.real && !begun.memory &&
+                    begun.width == 8 && begun.left != 0 && begun.site != 0 && begun.target != begun.left &&
+                    (begun.right == 0 || begun.literal == 0) && (begun.right != 0 || begun.literal != 0) &&
+                    (begun.right == 0 || begun.target != begun.right) {
+                    // A sum takes one bound only.
+                    var taken = false
+                    var k u64 = 0
+                    while k < sums.len() {
+                        if sums.at(k) == sum { taken = true }
+                        k += 1
+                    }
+                    if !taken {
+                        // Between the two nothing may write or read what the proof reads, nor
+                        // fail on its own, or the panic of today would move behind another one.
+                        var reads = newWordTable()
+                        var w = sum + 1
+                        var clean = true
+                        while w < here {
+                            const between = irReadInstruction(&unit, w)
+                            w += 1
+                            if between.target == item.left || between.target == begun.left ||
+                                item.right != 0 && between.target == item.right ||
+                                begun.right != 0 && between.target == begun.right {
+                                clean = false
+                            }
+                            if between.trap != 0 { clean = false }
+                            if match between.operation { Call: true Panic: true _: false } { clean = false }
+                            irOperandsAt(&unit, w - 1, &reads)
+                            var r u64 = 0
+                            while r < reads.len() {
+                                if reads.at(r) == item.left { clean = false }
+                                r += 1
+                            }
+                        }
+                        if clean {
+                            discard sums.add(sum)
+                            discard sites.block.add(id)
+                            discard sites.sum.add(sum)
+                            discard sites.bound.add(here)
+                            discard sites.room.add(0)
+                            discard sites.fuse.add(0)
+                        }
+                    }
+                }
+            }
+        }
+        if item.target != 0 {
+            if writers.at(item.target) == 0 { discard touched.add(item.target) }
+            writers.set(item.target, here + 1)
+        }
+    }
+}
+
+/// The block that leads into the loop and ends with the jump to its head, when no other block
+/// from outside the loop leads there, so that what it computes before the jump holds in every
+/// round.
+fn irSumEntry(&unit irUnit, loop u64) Option<u64> {
+    if loop == 0 || loop > unit.loops.len() || loop > unit.heads.len() return .None
+    const head = unit.heads.at(loop - 1)
+    if head >= unit.blocks.len() return .None
+    // Every way into the loop from outside must pass one block, so that what it computes
+    // before its jump holds in every round. The loop records name a block that later passes
+    // may have emptied, so the ways in are counted here.
+    var entry u64 = 0
+    var found = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if irBlockInLoop(&unit, id, loop) continue
+        const away = irReadBlock(&unit, id)
+        var side u64 = 0
+        while side < 2 {
+            match irSuccessor(&unit, away, side) {
+                Some(next): {
+                    if next == head {
+                        if found && entry != id return .None
+                        entry = id
+                        found = true
+                    }
+                }
+                None: {}
+            }
+            side += 1
+        }
+    }
+    if !found return .None
+    const block = irReadBlock(&unit, entry)
+    if block.cold || block.end == block.start return .None
+    const last = irReadInstruction(&unit, block.end - 1)
+    if !match last.operation { Jump: true _: false } || last.taken != head return .None
+    .Some(entry)
+}
+
+/// Compute the room of one kind ahead of a loop, at the end of the block that leads into it,
+/// and give back the register it stands in. The instructions of that block move to the end of
+/// the unit, so the sites that stand in it follow their instructions.
+fn irEmitSumRoom(&unit irUnit, entry u64, len u64, base u64, kind u64, &sites irSumSites) u64 {
+    const block = irReadBlock(&unit, entry)
+    const last = irReadInstruction(&unit, block.end - 1)
+    const start = unit.instructions.len()
+    var at = block.start
+    while at + 1 < block.end {
+        discard unit.instructions.add(irReadInstruction(&unit, at))
+        at += 1
+    }
+    const room = irNewRegister(&unit)
+    if kind != 0 {
+        // The room that is left, saturated at zero where the base reaches the length.
+        const below = irNewRegister(&unit)
+        const fits = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .Subtract
+            target = below
+            left = len
+            right = base
+        })
+        discard unit.instructions.add(irInstruction {
+            operation = .Set
+            condition = 0x83
+            target = fits
+            left = len
+            right = base
+        })
+        discard unit.instructions.add(irInstruction {
+            operation = .Choose
+            condition = 0x85
+            target = room
+            left = below
+            index = fits
+        })
+    } else {
+        // The smaller of the length and base + 1, which no wrapped difference reaches. The
+        // base + 1 is taken only where the length exceeds the base, so it cannot wrap.
+        const limited = irNewRegister(&unit)
+        const reached = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .Set
+            condition = 0x86
+            target = limited
+            left = len
+            right = base
+        })
+        discard unit.instructions.add(irInstruction {
+            operation = .Add
+            target = reached
+            left = base
+            literal = 1
+        })
+        discard unit.instructions.add(irInstruction {
+            operation = .Choose
+            condition = 0x85
+            target = room
+            left = len
+            right = reached
+            index = limited
+        })
+    }
+    discard unit.instructions.add(last)
+    var moved = block
+    moved.start = start
+    moved.end = unit.instructions.len()
+    unit.blocks.set(entry, moved)
+    const delta = start - block.start
+    var i u64 = 0
+    while i < sites.block.len() {
+        if sites.block.at(i) == entry {
+            sites.sum.set(i, sites.sum.at(i) + delta)
+            sites.bound.set(i, sites.bound.at(i) + delta)
+        }
+        i += 1
+    }
+    room
+}
+
+/// Decide every site. Outside a loop the two checks join where they stood. Inside a loop they
+/// join only where the room can be computed once ahead of the loop, because a room computed in
+/// the round costs more than the branch it saves unless many sites share it, and a loop whose
+/// length or base changes offers nothing to compute ahead. The ways in and the words written
+/// are counted once for each loop, not once for each key.
+fn irDecideSumSites(&unit irUnit, &sites irSumSites) void {
+    // The distinct words a room reads, per loop: loop, length, base, kind, four words each.
+    var keys = newWordTable()
+    var i u64 = 0
+    while i < sites.block.len() {
+        const loop = irReadBlock(&unit, sites.block.at(i)).loop
+        if loop != 0 {
+            const bound = irReadInstruction(&unit, sites.bound.at(i))
+            if bound.right != 0 {
+                const sum = irReadInstruction(&unit, sites.sum.at(i))
+                const adds = match sum.operation { Add: true _: false }
+                const kind u64 = if adds { 1 } else { 0 }
+                var seen = false
+                var k u64 = 0
+                while k < keys.len() {
+                    if keys.at(k) == loop && keys.at(k + 1) == bound.right &&
+                        keys.at(k + 2) == sum.left && keys.at(k + 3) == kind {
+                        seen = true
+                    }
+                    k += 4
+                }
+                if !seen {
+                    discard keys.add(loop)
+                    discard keys.add(bound.right)
+                    discard keys.add(sum.left)
+                    discard keys.add(kind)
+                }
+            }
+        }
+        i += 1
+    }
+    // One room ahead of the loop for each key whose words stand still, or none.
+    var rooms = newWordTable()
+    var loop u64 = 1
+    while loop <= unit.loops.len() {
+        var asked = false
+        var k u64 = 0
+        while k < keys.len() {
+            if keys.at(k) == loop { asked = true }
+            k += 4
+        }
+        if asked {
+            const entry = irSumEntry(&unit, loop)
+            // The registers the loop writes, counted once for all its keys.
+            var written = zeroWords(unit.registers + 1)
+            var i u64 = 0
+            while i < unit.order.len() {
+                const id = unit.order.at(i)
+                i += 1
+                if !irBlockInLoop(&unit, id, loop) continue
+                const block = irReadBlock(&unit, id)
+                var at = block.start
+                while at < block.end {
+                    const target = irReadInstruction(&unit, at).target
+                    at += 1
+                    if target != 0 { written.set(target, 1) }
+                }
+            }
+            k = 0
+            while k < keys.len() {
+                if keys.at(k) == loop {
+                    const len = keys.at(k + 1)
+                    const base = keys.at(k + 2)
+                    const kind = keys.at(k + 3)
+                    var room u64 = 0
+                    if written.at(len) == 0 && written.at(base) == 0 {
+                        match entry {
+                            Some(place): { room = irEmitSumRoom(&unit, place, len, base, kind, &sites) }
+                            None: {}
+                        }
+                    }
+                    discard rooms.add(loop)
+                    discard rooms.add(len)
+                    discard rooms.add(base)
+                    discard rooms.add(kind)
+                    discard rooms.add(room)
+                }
+                k += 4
+            }
+        }
+        loop += 1
+    }
+    // Give every site its answer.
+    i = 0
+    while i < sites.block.len() {
+        const loop = irReadBlock(&unit, sites.block.at(i)).loop
+        if loop == 0 {
+            sites.fuse.set(i, 1)
+        } else {
+            const bound = irReadInstruction(&unit, sites.bound.at(i))
+            if bound.right != 0 {
+                const sum = irReadInstruction(&unit, sites.sum.at(i))
+                const adds = match sum.operation { Add: true _: false }
+                const kind u64 = if adds { 1 } else { 0 }
+                var r u64 = 0
+                while r < rooms.len() {
+                    if rooms.at(r) == loop && rooms.at(r + 1) == bound.right &&
+                        rooms.at(r + 2) == sum.left && rooms.at(r + 3) == kind &&
+                        rooms.at(r + 4) != 0 {
+                        sites.fuse.set(i, 1)
+                        sites.room.set(i, rooms.at(r + 4))
+                    }
+                    r += 5
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+/// Rewrite one block whose sites are decided: copy its instructions to the end of the unit,
+/// take the trap out of every fused sum, and put one branch where each fused bound stood,
+/// behind the room the decision gave. The rare path behind the branch finds out which of the
+/// two checks failed and reports the same word, place and trace as they did; what passes both
+/// is unreachable, so the panic behind them never runs.
+fn irRewriteSumBlock(&unit irUnit, id u64, &sites irSumSites, first u64, last u64) bool {
+    const block = irReadBlock(&unit, id)
+    var fused = newWordTable()
+    var i u64 = first
+    while i < last {
+        if sites.fuse.at(i) != 0 { discard fused.add(i) }
+        i += 1
+    }
+    if fused.len() == 0 return false
+    var bases = newWordTable()
+    var offsets = newWordTable()
+    var lengths = newWordTable()
+    var branches = newWordTable()
+    var added = newWordTable()
+    // Rooms computed already in this block, five words each: the length, the base, whether
+    // the sum adds, the room, and the bound behind which it was computed.
+    var rooms = newWordTable()
+    var segStart = block.start
+    var blockStart = unit.instructions.len()
+    var f u64 = 0
+    while f < fused.len() {
+        const site = fused.at(f)
+        const boundAt = sites.bound.at(site)
+        // The words before the bound, with the trap of every fused sum taken out.
+        var p = segStart
+        while p < boundAt {
+            var item = irReadInstruction(&unit, p)
+            p += 1
+            var k u64 = 0
+            while k < fused.len() {
+                if sites.sum.at(fused.at(k)) == p - 1 { item.trap = 0 }
+                k += 1
+            }
+            discard unit.instructions.add(item)
+        }
+        segStart = boundAt + 1
+        const sum = irReadInstruction(&unit, sites.sum.at(site))
+        const bound = irReadInstruction(&unit, boundAt)
+        // The operands stand in words, also where one was a literal.
+        var lenReg = bound.right
+        if lenReg == 0 {
+            lenReg = irNewRegister(&unit)
+            discard unit.instructions.add(irInstruction {
+                operation = .Copy
+                target = lenReg
+                literal = bound.literal
+            })
+        }
+        var offReg = sum.right
+        if offReg == 0 {
+            offReg = irNewRegister(&unit)
+            discard unit.instructions.add(irInstruction {
+                operation = .Copy
+                target = offReg
+                literal = sum.literal
+            })
+        }
+        discard bases.add(sum.left)
+        discard offsets.add(offReg)
+        discard lengths.add(lenReg)
+        const adds = match sum.operation { Add: true _: false }
+        const kind u64 = if adds { 1 } else { 0 }
+        var room = sites.room.at(site)
+        if room == 0 {
+            // A room computed behind an earlier bound serves here while the length and the
+            // base stand unchanged between the two.
+            var r u64 = 0
+            while r < rooms.len() {
+                if rooms.at(r) == lenReg && rooms.at(r + 1) == sum.left && rooms.at(r + 2) == kind {
+                    var q = rooms.at(r + 4)
+                    var same = true
+                    while q < boundAt {
+                        const item = irReadInstruction(&unit, q)
+                        q += 1
+                        if item.target == lenReg || item.target == sum.left { same = false }
+                    }
+                    if same { room = rooms.at(r + 3) }
+                }
+                r += 5
+            }
+            if room == 0 {
+                room = irNewRegister(&unit)
+                if adds {
+                    // The room that is left, saturated at zero where the base reaches the length.
+                    const below = irNewRegister(&unit)
+                    const fits = irNewRegister(&unit)
+                    discard unit.instructions.add(irInstruction {
+                        operation = .Subtract
+                        target = below
+                        left = lenReg
+                        right = sum.left
+                    })
+                    discard unit.instructions.add(irInstruction {
+                        operation = .Set
+                        condition = 0x83
+                        target = fits
+                        left = lenReg
+                        right = sum.left
+                    })
+                    discard unit.instructions.add(irInstruction {
+                        operation = .Choose
+                        condition = 0x85
+                        target = room
+                        left = below
+                        index = fits
+                    })
+                } else {
+                    // The smaller of the length and base + 1, which no wrapped difference reaches.
+                    const limited = irNewRegister(&unit)
+                    const reached = irNewRegister(&unit)
+                    discard unit.instructions.add(irInstruction {
+                        operation = .Set
+                        condition = 0x86
+                        target = limited
+                        left = lenReg
+                        right = sum.left
+                    })
+                    discard unit.instructions.add(irInstruction {
+                        operation = .Add
+                        target = reached
+                        left = sum.left
+                        literal = 1
+                    })
+                    discard unit.instructions.add(irInstruction {
+                        operation = .Choose
+                        condition = 0x85
+                        target = room
+                        left = lenReg
+                        right = reached
+                        index = limited
+                    })
+                }
+                discard rooms.add(lenReg)
+                discard rooms.add(sum.left)
+                discard rooms.add(kind)
+                discard rooms.add(room)
+                discard rooms.add(boundAt)
+            }
+        }
+        if adds {
+            discard branches.add(unit.instructions.add(irInstruction {
+                operation = .Branch
+                condition = 0x83
+                left = offReg
+                right = room
+            }))
+        } else {
+            discard branches.add(unit.instructions.add(irInstruction {
+                operation = .Branch
+                condition = 0x83
+                left = bound.left
+                right = room
+            }))
+        }
+        // The block ends with the branch; the next one continues where it passes.
+        if f == 0 {
+            var head = block
+            head.start = blockStart
+            head.end = unit.instructions.len()
+            unit.blocks.set(id, head)
+        } else {
+            const next = irAddBlock(&unit, blockStart, block, block.aside)
+            discard added.add(next)
+            var before = irReadInstruction(&unit, branches.at(f - 1))
+            before.other = next
+            unit.instructions.set(branches.at(f - 1), before)
+        }
+        blockStart = unit.instructions.len()
+        f += 1
+    }
+    // What follows the last bound keeps its place behind the branch that passes.
+    var p = segStart
+    while p < block.end {
+        discard unit.instructions.add(irReadInstruction(&unit, p))
+        p += 1
+    }
+    const tail = irAddBlock(&unit, blockStart, block, block.aside)
+    discard added.add(tail)
+    var lastBranch = irReadInstruction(&unit, branches.at(fused.len() - 1))
+    lastBranch.other = tail
+    unit.instructions.set(branches.at(fused.len() - 1), lastBranch)
+    // The rare path finds out which of the two checks failed.
+    f = 0
+    while f < fused.len() {
+        const site = fused.at(f)
+        const sum = irReadInstruction(&unit, sites.sum.at(site))
+        const bound = irReadInstruction(&unit, sites.bound.at(site))
+        const start = unit.instructions.len()
+        if match sum.operation { Add: true _: false } {
+            // A wrapped sum lies below its base.
+            discard unit.instructions.add(irInstruction {
+                operation = .Check
+                left = bound.left
+                right = bases.at(f)
+                trap = 0x82
+                site = sum.site
+            })
+        } else {
+            // A wrapped difference lies below its offset.
+            discard unit.instructions.add(irInstruction {
+                operation = .Check
+                left = bases.at(f)
+                right = offsets.at(f)
+                trap = 0x82
+                site = sum.site
+            })
+        }
+        discard unit.instructions.add(irInstruction {
+            operation = .Check
+            left = bound.left
+            right = lengths.at(f)
+            trap = 0x83
+            site = bound.site
+        })
+        discard unit.instructions.add(irInstruction { operation = .Panic site = bound.site })
+        var rare = block
+        rare.weight = block.weight / 64
+        rare.cold = true
+        const failed = irAddBlock(&unit, start, rare, true)
+        discard added.add(failed)
+        var branch = irReadInstruction(&unit, branches.at(f))
+        branch.taken = failed
+        unit.instructions.set(branches.at(f), branch)
+        f += 1
+    }
+    irInsertBlocks(&unit, id, &added)
+    true
+}
+
+/// One branch for the overflow of an index sum and the bound of its element, where the two
+/// checks stood one after another in a block. A sum passes only below the room that is left,
+/// room = usub.sat(length, base): where the base reaches the length the room is zero and no
+/// offset passes, and else room is length - base, so a passing offset gives base + offset <
+/// length and no wrapped sum passes. A difference passes below the smaller of the length and
+/// base + 1: where the length does not exceed the base the room is the length, and a passing
+/// difference lies below the length and not above its base, so it cannot have wrapped, since a
+/// wrapped difference lies above its base; where the length exceeds the base the room is
+/// base + 1, which cannot wrap, and a passing difference lies not above its base, so it cannot
+/// have wrapped, and below the length with the base. On the rare path two checks find out which
+/// of the two failed and report the same word, place and trace as they did. The pass runs after
+/// the loops are packed and after the checks that a proof dropped are gone, so that no loop
+/// loses its packing and only the checks that still stand are fused. Inside a loop the room is
+/// computed once ahead of the loop where the length and the base stand still through it, and
+/// the sites that read them share it; where they do not stand still the two checks stay as
+/// they were, since a room computed in every round costs more than the branch it saves. ARM64
+/// keeps its code.
+fn irFuseSumChecks(&unit irUnit) bool {
+    if unit.arm return false
+    if !unit.instructions.holds(.Check) return false
+    if !unit.instructions.holds(.Add) && !unit.instructions.holds(.Subtract) return false
+    var sites = irSumSites {}
+    var writers = zeroWords(unit.registers + 1)
+    var touched = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if id < unit.blocks.len() { irCollectBlockSums(&unit, id, &sites, &writers, &touched) }
+        var t u64 = 0
+        while t < touched.len() {
+            writers.set(touched.at(t), 0)
+            t += 1
+        }
+        touched.clear()
+    }
+    if sites.block.len() == 0 return false
+    irDecideSumSites(&unit, &sites)
+    var changed = false
+    i = 0
+    while i < sites.block.len() {
+        const id = sites.block.at(i)
+        var last = i + 1
+        while last < sites.block.len() && sites.block.at(last) == id { last += 1 }
+        if irRewriteSumBlock(&unit, id, &sites, i, last) { changed = true }
+        i = last
+    }
+    changed
+}

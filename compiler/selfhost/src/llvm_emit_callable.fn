@@ -277,13 +277,36 @@ fn llvmEmitContractExpression(
     &contractValue firContractExpression,
     &valueType semanticType
 ) llvmEmittedValue {
-    var emitted = llvmEmitExpression(&builder, &module, &program,
-        &function, &state, contractValue.value)
-    if emitted.diverges return emitted
     var contractType = copySemanticType(&contractValue.contractType)
     var concreteType = copySemanticType(&contractValue.concreteType)
-    const table = "@" + cVtableName(&contractType, &concreteType)
-    const data = llvmEnsureValue(&program, &builder, &state, &emitted)
+    var table = "@" + cVtableName(&contractType, &concreteType)
+    var operand = contractValue.value
+    if module.keepsBlocks && valueType.kind == .Own {
+        match llvmCountExpression(&function, operand) {
+            Ownership(ownership): {
+                if firOwnershipOwn(ownership.operation) &&
+                    llvmContractFitsBlock(&program, &contractType, &concreteType) {
+                    operand = ownership.operand
+                }
+            }
+            _: {}
+        }
+    }
+    var emitted = llvmEmitExpression(&builder, &module, &program, &function, &state, operand)
+    if emitted.diverges return emitted
+    var storage = ""
+    var data = ""
+    if operand != contractValue.value {
+        // The 16-byte descriptor and its payload both fit in the 24-byte cache class.
+        storage = llvmAllocateBytes(&program, &builder, &module, &state, "24", 0)
+        data = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, data + " = getelementptr inbounds " +
+            llvmTypeName(&program, &contractType) + ", ptr " + storage + ", i32 1")
+        llvmInitializeStorage(&builder, &module, &program, &state, &emitted, data)
+        table += "_inline"
+    } else {
+        data = llvmEnsureValue(&program, &builder, &state, &emitted)
+    }
     const first = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, first + " = insertvalue " +
         llvmTypeName(&program, &contractType) + " zeroinitializer, ptr " + data + ", 0")
@@ -291,7 +314,9 @@ fn llvmEmitContractExpression(
     llvmInstruction(&builder, &state, contractResult + " = insertvalue " +
         llvmTypeName(&program, &contractType) + " " + first + ", ptr " + table + ", 1")
     if valueType.kind == .Own {
-        const storage = llvmAllocate(&program, &builder, &module, &state, &contractType)
+        if storage == "" {
+            storage = llvmAllocate(&program, &builder, &module, &state, &contractType)
+        }
         llvmStore(&program, &builder, &state, &contractType, contractResult, storage)
         return llvmEmitted(
             storage, copySemanticType(&valueType), false, false)

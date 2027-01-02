@@ -193,7 +193,8 @@ test "cached code names its own parts wherever it lands" {
     expect(site.offset == 4088)
     expect(site.target == 4100)
     nativePointAt(&machine, site.offset, site.target)
-    const placed = machine.stream.data.bytes() else { panic("the buffer failed") }
+    const held = machine.stream.data.bytes() else { panic("the buffer failed") }
+    const placed = byteTableOf(held)
     // adrp x16,1; add x2,x16,4
     expect(nativeUnitWord(placed, 4088) == 0xb0000010)
     expect(nativeUnitWord(placed, 4092) == 0x91001202)
@@ -207,7 +208,8 @@ fn threadKept(format nativeFormat, target u64) bool {
         format = format
     }
     armReachThread(&machine, target, "value")
-    const code = machine.stream.data.bytes() else { panic("the buffer failed") }
+    const held = machine.stream.data.bytes() else { panic("the buffer failed") }
+    const code = byteTableOf(held)
     var layout = nativeUnitLayout { size = machine.stream.len() arm = true }
     var i u64 = 0
     while i < machine.sites.calls.uses.len() {
@@ -246,7 +248,8 @@ fn tablePlace(&table byteTable, function u64) void {
 }
 
 fn tableHolds(&table byteTable) bool {
-    const code = table.bytes() else { panic("the buffer failed") }
+    const held = table.bytes() else { panic("the buffer failed") }
+    const code = byteTableOf(held)
     var layout = nativeUnitLayout { size = table.length entry = table.length }
     layout.table(code, 0, table.length)
 }

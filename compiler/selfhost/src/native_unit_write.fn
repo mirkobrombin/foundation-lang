@@ -25,7 +25,7 @@ struct nativeUnitWriter {
         self.layout.begin(length) && self.word(length)
     }
 
-    fn references(&self, code bytes.Bytes, &refs nativeReferences, literal bool) bool {
+    fn references(&self, code byteTable, &refs nativeReferences, literal bool) bool {
         if !self.count(refs.uses.len()) return false
         const ordinary nativeUnitOperand = if literal { .Literal } else { .Call }
         var names u64 = 0
@@ -51,7 +51,7 @@ struct nativeUnitWriter {
         names == refs.names.len()
     }
 
-    fn direct(&self, code bytes.Bytes, site nativeDirectSite, &keys firCacheIndex) bool {
+    fn direct(&self, code byteTable, site nativeDirectSite, &keys firCacheIndex) bool {
         var flags u64 = 0
         if site.indirect { flags += 1 }
         if site.taskFactory { flags += 2 }
@@ -66,7 +66,7 @@ struct nativeUnitWriter {
         self.word(site.offset) && self.word(site.count) && self.word(flags) && self.string(name)
     }
 
-    fn dropCall(&self, code bytes.Bytes, site nativeDropSite, &keys firCacheIndex) bool {
+    fn dropCall(&self, code byteTable, site nativeDropSite, &keys firCacheIndex) bool {
         if !self.layout.operand(code, site.offset, .Call) return false
         const tag u64 = match site.kind { Variant: 0 Pointer: 1 Embedded: 2 }
         const selected = if tag == 0 {
@@ -80,7 +80,7 @@ struct nativeUnitWriter {
     }
 
     /// Functions name a table through the contract itself, never another origin.
-    fn table(&self, code bytes.Bytes, site nativeTableSite, &keys firCacheIndex) bool {
+    fn table(&self, code byteTable, site nativeTableSite, &keys firCacheIndex) bool {
         if site.origin != site.surface ||
             !self.layout.operand(code, site.offset, .Address) return false
         const surface = keys.contracts.name(site.surface) else { return false }
@@ -106,7 +106,7 @@ struct nativeUnitWriter {
             self.numbers(&notes.passed)
     }
 
-    fn sites(&self, code bytes.Bytes, &sites nativeSites, &keys firCacheIndex) bool {
+    fn sites(&self, code byteTable, &sites nativeSites, &keys firCacheIndex) bool {
         const tables = sites.records.len() / 2
         if !self.count(tables) return false
         var known u64 = 0
@@ -203,8 +203,9 @@ fn nativeEncodeUnit(
     if !writer.word(nativeUnitMagic()) || !writer.word(unit.entry) return .None
     if !writer.word(factory) || !writer.word(lined) || !writer.word(size) return .None
     writer.data.append(unit.code)
+    const code = byteTableOf(unit.code)
     var sites = replace unit.sites with nativeSites {}
-    const encoded = writer.sites(unit.code, &sites, &keys)
+    const encoded = writer.sites(code, &sites, &keys)
     unit.sites = sites
     if !encoded return .None
     if writer.data.length > nativeUnitLimit() return .None

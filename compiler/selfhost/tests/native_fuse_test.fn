@@ -1,0 +1,399 @@
+package foundation.compiler
+
+fn fuseSpan() sourceSpan {
+    sourceSpan { offset = 0 length = 0 line = 1 column = 1 source = 0 }
+}
+
+/// A unit with one block that holds pairs of a sum that still traps its overflow and the
+/// bound that reads what it wrote, each followed by a load through the sum. Every pair reads
+/// the same length; where sameBase is set, they read the same base as well. The sites of the
+/// overflow and of the bound go into the table given.
+fn fuseUnit(pairs u64, sameBase bool, adds bool, trap u64, arm bool, &sites wordTable) irUnit {
+    var b = irBuilder { place = fuseSpan() }
+    const root = b.reserve(64, false)
+    var block = irBlockAt(&b.unit, root)
+    block.referenced = true
+    b.unit.blocks.set(root, block)
+    b.begin(root)
+    const length = b.register()
+    const base = b.register()
+    discard sites.add(b.site(fuseSpan(), "number overflow"))
+    discard sites.add(b.site(fuseSpan(), "index out of bounds"))
+    var i u64 = 0
+    while i < pairs {
+        const sum = b.register()
+        const floor = if sameBase { base } else { b.register() }
+        const step = b.register()
+        const operation irOperation = if adds { irOperation.Add } else { irOperation.Subtract }
+        b.emit(irInstruction {
+            operation = operation
+            target = sum
+            left = floor
+            right = step
+            trap = trap
+            site = sites.at(0)
+        })
+        b.emit(irInstruction {
+            operation = .Check
+            left = sum
+            right = length
+            trap = 0x83
+            site = sites.at(1)
+        })
+        b.emit(irInstruction {
+            operation = .Load
+            target = b.register()
+            left = floor
+            index = sum
+        })
+        i += 1
+    }
+    b.emit(irInstruction { operation = .Return })
+    b.finish()
+    var unit = replace b.unit with irUnit {}
+    unit.arm = arm
+    unit
+}
+
+/// How often an operation stands in the blocks that are still reached.
+fn fuseCount(&unit irUnit, code u64) u64 {
+    var count u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            if unit.instructions.code(at) == code { count += 1 }
+            at += 1
+        }
+    }
+    count
+}
+
+/// How many checks with the given trap stand in the blocks that are still reached.
+fn fuseTraps(&unit irUnit, trap u64) u64 {
+    var count u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            if match item.operation { Check: true _: false } && item.trap == trap { count += 1 }
+        }
+    }
+    count
+}
+
+/// How many sums that still trap stand in the blocks that are still reached.
+fn fuseTrappingSums(&unit irUnit) u64 {
+    var count u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            if match item.operation { Add: true Subtract: true _: false } && item.trap != 0 {
+                count += 1
+            }
+        }
+    }
+    count
+}
+
+/// Whether every check with the trap and every panic carries the site given.
+fn fuseSites(&unit irUnit, trap u64, check u64, panic u64) bool {
+    var ok = true
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            if match item.operation { Check: true _: false } && item.trap == trap && item.site != check {
+                ok = false
+            }
+            if match item.operation { Panic: true _: false } && item.site != panic { ok = false }
+        }
+    }
+    ok
+}
+
+test "index sum checks fuse into one branch and share the room of one base" {
+    var sites = newWordTable()
+    var unit = fuseUnit(2, true, true, 0x82, false, &sites)
+    expect(irFuseSumChecks(&unit))
+    // Two pairs that read the same length and base compute the room once.
+    expect(fuseCount(&unit, irOperationCode(.Choose)) == 1)
+    expect(fuseCount(&unit, irOperationCode(.Branch)) == 2)
+    expect(fuseTrappingSums(&unit) == 0)
+    // The rare path of each pair finds out which of the two checks failed.
+    expect(fuseTraps(&unit, 0x82) == 2)
+    expect(fuseTraps(&unit, 0x83) == 2)
+    expect(fuseSites(&unit, 0x82, sites.at(0), sites.at(1)))
+    expect(fuseSites(&unit, 0x83, sites.at(1), sites.at(1)))
+}
+
+test "index sum rooms stay separate where the base changes" {
+    var sites = newWordTable()
+    var unit = fuseUnit(2, false, true, 0x82, false, &sites)
+    expect(irFuseSumChecks(&unit))
+    expect(fuseCount(&unit, irOperationCode(.Choose)) == 2)
+    expect(fuseCount(&unit, irOperationCode(.Branch)) == 2)
+}
+
+test "a sum that no longer traps is left with its bound" {
+    var sites = newWordTable()
+    var unit = fuseUnit(1, true, true, 0, false, &sites)
+    expect(!irFuseSumChecks(&unit))
+    expect(fuseCount(&unit, irOperationCode(.Branch)) == 0)
+    expect(fuseTraps(&unit, 0x83) == 1)
+}
+
+test "ARM64 keeps its code" {
+    var sites = newWordTable()
+    var unit = fuseUnit(1, true, true, 0x82, true, &sites)
+    expect(!irFuseSumChecks(&unit))
+    expect(fuseCount(&unit, irOperationCode(.Branch)) == 0)
+    expect(fuseTrappingSums(&unit) == 1)
+}
+
+test "a difference fuses below the smaller of the length and the base plus one" {
+    var sites = newWordTable()
+    var unit = fuseUnit(1, true, false, 0x82, false, &sites)
+    expect(irFuseSumChecks(&unit))
+    expect(fuseCount(&unit, irOperationCode(.Branch)) == 1)
+    expect(fuseCount(&unit, irOperationCode(.Choose)) == 1)
+    expect(fuseCount(&unit, irOperationCode(.Set)) == 1)
+    expect(fuseTrappingSums(&unit) == 0)
+    expect(fuseSites(&unit, 0x82, sites.at(0), sites.at(1)))
+}
+
+test "what fails between the sum and the bound keeps both checks" {
+    var sites = newWordTable()
+    var b = irBuilder { place = fuseSpan() }
+    const root = b.reserve(64, false)
+    var block = irBlockAt(&b.unit, root)
+    block.referenced = true
+    b.unit.blocks.set(root, block)
+    b.begin(root)
+    const length = b.register()
+    const base = b.register()
+    const step = b.register()
+    const sum = b.register()
+    discard sites.add(b.site(fuseSpan(), "number overflow"))
+    discard sites.add(b.site(fuseSpan(), "index out of bounds"))
+    b.emit(irInstruction {
+        operation = .Add
+        target = sum
+        left = base
+        right = step
+        trap = 0x82
+        site = sites.at(0)
+    })
+    // A check of its own between the two may fail first, so the pair stays as it is.
+    b.emit(irInstruction {
+        operation = .Check
+        left = step
+        right = length
+        trap = 0x85
+        site = sites.at(0)
+    })
+    b.emit(irInstruction {
+        operation = .Check
+        left = sum
+        right = length
+        trap = 0x83
+        site = sites.at(1)
+    })
+    b.emit(irInstruction { operation = .Return })
+    b.finish()
+    var unit = replace b.unit with irUnit {}
+    expect(!irFuseSumChecks(&unit))
+    expect(fuseCount(&unit, irOperationCode(.Branch)) == 0)
+    expect(fuseTrappingSums(&unit) == 1)
+}
+
+test "a sum that two bounds read fuses once" {
+    var sites = newWordTable()
+    var b = irBuilder { place = fuseSpan() }
+    const root = b.reserve(64, false)
+    var block = irBlockAt(&b.unit, root)
+    block.referenced = true
+    b.unit.blocks.set(root, block)
+    b.begin(root)
+    const length = b.register()
+    const base = b.register()
+    const step = b.register()
+    const sum = b.register()
+    discard sites.add(b.site(fuseSpan(), "number overflow"))
+    discard sites.add(b.site(fuseSpan(), "index out of bounds"))
+    b.emit(irInstruction {
+        operation = .Add
+        target = sum
+        left = base
+        right = step
+        trap = 0x82
+        site = sites.at(0)
+    })
+    b.emit(irInstruction {
+        operation = .Check
+        left = sum
+        right = length
+        trap = 0x83
+        site = sites.at(1)
+    })
+    b.emit(irInstruction {
+        operation = .Check
+        left = sum
+        right = length
+        trap = 0x83
+        site = sites.at(1)
+    })
+    b.emit(irInstruction { operation = .Return })
+    b.finish()
+    var unit = replace b.unit with irUnit {}
+    expect(irFuseSumChecks(&unit))
+    expect(fuseCount(&unit, irOperationCode(.Branch)) == 1)
+    expect(fuseCount(&unit, irOperationCode(.Choose)) == 1)
+    // The second bound stays, and the rare path of the fused pair keeps its own.
+    expect(fuseTraps(&unit, 0x83) == 2)
+}
+
+/// How often an operation stands in one block that is still reached.
+fn fuseCountIn(&unit irUnit, id u64, code u64) u64 {
+    const block = irReadBlock(&unit, id)
+    var count u64 = 0
+    var at = block.start
+    while at < block.end {
+        if unit.instructions.code(at) == code { count += 1 }
+        at += 1
+    }
+    count
+}
+
+/// A unit with a loop: an entry block that jumps to the head, a head block of the loop that
+/// holds pairs of a sum that still traps its overflow and the bound that reads what it wrote,
+/// and a back edge. The entry and head ids go into the table given. Where writeBase is set,
+/// the head writes the base behind the pairs; where literalLength is set, the bounds read a
+/// literal instead of a register.
+fn fuseLoopUnit(pairs u64, writeBase bool, literalLength bool, &sites wordTable, &ids wordTable) irUnit {
+    var b = irBuilder { place = fuseSpan() }
+    const entry = b.reserve(64, false)
+    b.loop = 1
+    const head = b.reserve(64, false)
+    b.loop = 0
+    const exit = b.reserve(64, false)
+    var found = irBlockAt(&b.unit, entry)
+    found.referenced = true
+    b.unit.blocks.set(entry, found)
+    b.begin(entry)
+    const length = b.register()
+    const base = b.register()
+    discard sites.add(b.site(fuseSpan(), "number overflow"))
+    discard sites.add(b.site(fuseSpan(), "index out of bounds"))
+    b.jump(head)
+    b.begin(head)
+    const step = b.register()
+    var i u64 = 0
+    while i < pairs {
+        const sum = b.register()
+        b.emit(irInstruction {
+            operation = .Add
+            target = sum
+            left = base
+            right = step
+            trap = 0x82
+            site = sites.at(0)
+        })
+        if literalLength {
+            b.emit(irInstruction {
+                operation = .Check
+                left = sum
+                literal = 8
+                trap = 0x83
+                site = sites.at(1)
+            })
+        } else {
+            b.emit(irInstruction {
+                operation = .Check
+                left = sum
+                right = length
+                trap = 0x83
+                site = sites.at(1)
+            })
+        }
+        b.emit(irInstruction {
+            operation = .Load
+            target = b.register()
+            left = base
+            index = sum
+        })
+        i += 1
+    }
+    if writeBase {
+        b.emit(irInstruction { operation = .Copy target = base left = step })
+    }
+    b.jump(head)
+    var leave = irBlockAt(&b.unit, exit)
+    leave.referenced = true
+    b.unit.blocks.set(exit, leave)
+    b.begin(exit)
+    b.emit(irInstruction { operation = .Return })
+    b.finish()
+    var unit = replace b.unit with irUnit {}
+    discard unit.loops.add(irLoopEdges { parent = 0 before = entry after = exit })
+    discard unit.heads.add(head)
+    discard ids.add(entry)
+    discard ids.add(head)
+    unit
+}
+
+test "a room is computed ahead of a loop whose words stand still" {
+    var sites = newWordTable()
+    var ids = newWordTable()
+    var unit = fuseLoopUnit(2, false, false, &sites, &ids)
+    expect(irFuseSumChecks(&unit))
+    // Both pairs share one room, and it stands in the entry block, ahead of the loop.
+    expect(fuseCount(&unit, irOperationCode(.Choose)) == 1)
+    expect(fuseCount(&unit, irOperationCode(.Branch)) == 2)
+    expect(fuseCountIn(&unit, ids.at(0), irOperationCode(.Choose)) == 1)
+    expect(fuseCountIn(&unit, ids.at(1), irOperationCode(.Choose)) == 0)
+    expect(fuseTrappingSums(&unit) == 0)
+    expect(fuseTraps(&unit, 0x82) == 2)
+    expect(fuseTraps(&unit, 0x83) == 2)
+    expect(fuseSites(&unit, 0x82, sites.at(0), sites.at(1)))
+}
+
+test "a loop that writes the base keeps both checks" {
+    var sites = newWordTable()
+    var ids = newWordTable()
+    var unit = fuseLoopUnit(2, true, false, &sites, &ids)
+    expect(!irFuseSumChecks(&unit))
+    expect(fuseCount(&unit, irOperationCode(.Branch)) == 0)
+    expect(fuseCount(&unit, irOperationCode(.Choose)) == 0)
+    expect(fuseTrappingSums(&unit) == 2)
+    expect(fuseTraps(&unit, 0x83) == 2)
+}
+
+test "a literal length in a loop keeps both checks" {
+    var sites = newWordTable()
+    var ids = newWordTable()
+    var unit = fuseLoopUnit(2, false, true, &sites, &ids)
+    expect(!irFuseSumChecks(&unit))
+    expect(fuseCount(&unit, irOperationCode(.Branch)) == 0)
+    expect(fuseTrappingSums(&unit) == 2)
+    expect(fuseTraps(&unit, 0x83) == 2)
+}

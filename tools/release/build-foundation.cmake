@@ -12,7 +12,7 @@ function(build_foundation_cli source sdk suffix)
         COMMAND_ERROR_IS_FATAL ANY
     )
     execute_process(
-        COMMAND ${sdk_environment} "${compiler}" build "${project}" -o "${cli}"
+        COMMAND ${sdk_environment} "${compiler}" build "${project}" --release -o "${cli}"
         COMMAND_ERROR_IS_FATAL ANY
     )
     execute_process(

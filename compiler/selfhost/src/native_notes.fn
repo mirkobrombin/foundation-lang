@@ -199,6 +199,9 @@ fn nativeAppendNotes(
     current u64
 ) bool {
     var i u64 = 0
+    const rows = output.rows.len()
+    const rowCount = notes.rows.len()
+    output.rows.append(&notes.rows, 0, rowCount)
     while i < notes.rows.len() {
         const spot = notes.rows.at(i + 1)
         const line = nativeShiftLine(irSpotLine(spot), old, current) else { return false }
@@ -206,46 +209,53 @@ fn nativeAppendNotes(
         const moved = if line >> 28 != 0 { scope } else {
             scope | (line << 12) | irSpotColumn(spot)
         }
-        discard output.rows.add(base + notes.rows.at(i))
-        discard output.rows.add(moved)
+        output.rows.set(rows + i, base + notes.rows.at(i))
+        output.rows.set(rows + i + 1, moved)
         i += 2
     }
     i = 0
+    const parts = output.parts.len()
+    const partCount = notes.parts.len()
+    output.parts.append(&notes.parts, 0, partCount)
     while i < notes.parts.len() {
-        const shift u64 = if i % 8 < 3 { base } else { 0 }
-        discard output.parts.add(notes.parts.at(i) + shift)
+        if i % 8 < 3 { output.parts.set(parts + i, output.parts.at(parts + i) + base) }
         i += 1
     }
     i = 0
+    const moves = output.moves.len()
+    const moveCount = notes.moves.len()
+    output.moves.append(&notes.moves, 0, moveCount)
     while i < notes.moves.len() {
-        const shift u64 = if i % 2 == 0 { base } else { 0 }
-        discard output.moves.add(notes.moves.at(i) + shift)
+        if i % 2 == 0 { output.moves.set(moves + i, output.moves.at(moves + i) + base) }
         i += 1
     }
     const first = output.places.len() / 6
     i = 0
+    const values = output.values.len()
+    const valueCount = notes.values.len()
+    output.values.append(&notes.values, 0, valueCount)
     while i < notes.values.len() {
-        const shift u64 = if i % 4 == 2 { first } else { 0 }
-        discard output.values.add(notes.values.at(i) + shift)
+        if i % 4 == 2 { output.values.set(values + i, output.values.at(values + i) + first) }
         i += 1
     }
     i = 0
+    const places = output.places.len()
+    const placeCount = notes.places.len()
+    output.places.append(&notes.places, 0, placeCount)
     while i < notes.places.len() {
-        const bounded = notes.places.at(i + 1) != 0
-        const shift u64 = if bounded { base } else { 0 }
-        discard output.places.add(notes.places.at(i) + shift)
-        discard output.places.add(notes.places.at(i + 1) + shift)
-        discard output.places.add(notes.places.at(i + 2))
-        discard output.places.add(notes.places.at(i + 3))
-        discard output.places.add(notes.places.at(i + 4))
-        discard output.places.add(notes.places.at(i + 5))
+        if notes.places.at(i + 1) != 0 {
+            output.places.set(places + i, output.places.at(places + i) + base)
+            output.places.set(places + i + 1, output.places.at(places + i + 1) + base)
+        }
         i += 6
     }
     i = 0
+    const passed = output.passed.len()
+    const passedCount = notes.passed.len()
+    output.passed.append(&notes.passed, 0, passedCount)
     while i < notes.passed.len() {
-        const shift u64 = if i % 4 == 0 { base } else { 0 }
-        discard output.passed.add(notes.passed.at(i) + shift)
-        i += 1
+        if i % 4 == 0 { output.passed.set(passed + i, output.passed.at(passed + i) + base) }
+        i += 4
     }
     true
 }

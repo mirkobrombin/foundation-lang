@@ -231,11 +231,34 @@ fn resolveBackendTarget(
     .Some(target)
 }
 
+// The compact SDK ships no LLVM library and no C toolchain; a request for either names what
+// is missing instead of failing later inside a backend that is not there.
+fn compactSdkLacksBackend(input String, backend compilerBackend) bool {
+    match backend {
+        Native: { return false }
+        _: {}
+    }
+    const root = match findProjectSdkRoot(input) {
+        None: { return false }
+        Some(value): value
+    }
+    if !isRegularFile(path.Join(root, "share/foundation/compact-sdk.txt")) return false
+    match backend {
+        Llvm: compilerProcessFailure(
+            "the compact SDK has no LLVM backend; use --backend forge")
+        C: compilerProcessFailure(
+            "the compact SDK has no C backend; use --backend forge")
+        Native: {}
+    }
+    true
+}
+
 fn selectBackendTarget(
     input String,
     &options compilerNativeOptions
 ) Option<own compilerBuildTarget> {
     const local = compilerTargetOptionsEmpty(options.target) && !options.target.sixNative
+    if compactSdkLacksBackend(input, options.backend) return .None
     match options.backend {
         Llvm: {
             if !compilerHasLlvm() {

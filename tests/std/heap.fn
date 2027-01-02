@@ -12,6 +12,22 @@ fn next(&queue heap.Heap<String>) String {
     }
 }
 
+struct Held {
+    text String
+}
+
+test "reusing a slot keeps the new owner with its ticket" {
+    var queue = heap.New<own Held>()
+    const old = queue.Push(own Held { text = "old" }, 0)
+    const removed = queue.Remove(old) else { panic("missing first owner") }
+    expect(removed.text == "old")
+    discard removed
+    const reused = queue.Push(own Held { text = "new" }, 1)
+    expect(!queue.Has(old) && queue.Has(reused))
+    const kept = queue.Pop() else { panic("missing reused owner") }
+    expect(kept.text == "new" && !queue.Has(reused))
+}
+
 test "values leave by priority, and in turn when it is the same" {
     var queue = heap.New<String>()
     discard queue.Push("late", 9)
@@ -48,6 +64,22 @@ test "a ticket moves or removes its own value only" {
     expect(queue.Change(reused, 5))
     expect(next(&queue) == "reused" && next(&queue) == "steady")
     expect(!queue.Has(slow))
+}
+
+test "tracking starts after the heap has sifted and reused a slot" {
+    var queue = heap.New<String>()
+    const late = queue.Push("late", 20)
+    const first = queue.Push("first", 0)
+    const middle = queue.Push("middle", 10)
+    expect(next(&queue) == "first")
+    const reused = queue.Push("reused", 30)
+    expect(!queue.Has(first))
+    expect(queue.Change(reused, -1))
+    expect(queue.Change(middle, 25))
+    expect(next(&queue) == "reused")
+    const removed = queue.Remove(late) else { panic("missing value") }
+    expect(removed == "late")
+    expect(next(&queue) == "middle" && queue.IsEmpty())
 }
 
 test "extreme priorities keep their order" {

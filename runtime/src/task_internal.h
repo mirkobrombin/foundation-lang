@@ -62,6 +62,11 @@ typedef void (*fdn_task_interrupt_fn)(void *context);
 /* Makes this thread wait in there when no task of it can go on. NULL ends that. */
 void fdn_task_set_wait_source(fdn_task_wait_fn wait, fdn_task_interrupt_fn interrupt,
                               void *context);
+/* Keeps work the task waits for until this thread would run another task or sleep, and calls start
+   once by then. alone tells that nothing else of this thread could go on, end or be cancelled
+   before the work is over, so that the work may run in there. */
+typedef void (*fdn_task_start_fn)(void *context, bool alone);
+void fdn_task_hold(fdn_task *task, fdn_task_start_fn start, void *context);
 void fdn_task_transfer_out(fdn_task *task);
 /* attach publishes the source to notify when cancel starts returning true, and
  * NULL once that source is about to close. */

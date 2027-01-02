@@ -212,7 +212,8 @@ fn cEmitBlockingSuspension(
     cEmitResumePoint(&builder, &state, depth)
     const expression = cExpressionAt(&function, expressionID)
     cEmitLocation(&builder, &state, expression.span, depth)
-    cWrite(&builder, cIndent(depth) + "if (!fdn_blocking_poll(&fdn_frame->" +
+    cWrite(&builder, cIndent(depth) + "if (!" +
+        firBlockingPoll(&program, blocking.function) + "(&fdn_frame->" +
         cBlockingJobName(expressionID) + ", fdn_frame, &" +
         cBlockingWorkName(&program, state.function, expressionID) + ")) {\n")
     cEmitPendingTaskReturn(&builder, depth + 1)

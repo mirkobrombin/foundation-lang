@@ -149,6 +149,12 @@ static bool fdn_blocking_cancellation_requested(void *context) {
 #endif
 }
 
+static void fdn_blocking_work(fdn_blocking_job *job) {
+    fdn_task_cancellation_bind(fdn_blocking_cancellation_requested, job);
+    FDN_ENTER_GENERATED(job->work(job->context));
+    fdn_task_cancellation_unbind(fdn_blocking_cancellation_requested, job);
+}
+
 #if defined(_WIN32)
 static DWORD WINAPI fdn_blocking_worker(void *context)
 #else
@@ -156,6 +162,7 @@ static void *fdn_blocking_worker(void *context)
 #endif
 {
     fdn_blocking_executor *executor = context;
+    void *spare = fdn_stack_thread_enter();
     for (;;) {
         fdn_blocking_job *job;
         fdn_blocking_lock(executor);
@@ -180,14 +187,13 @@ static void *fdn_blocking_worker(void *context)
         if (job == NULL) {
             fdn_panic_cstr("blocking executor lost pending work");
         }
-        fdn_task_cancellation_bind(fdn_blocking_cancellation_requested, job);
-        FDN_ENTER_GENERATED(job->work(job->context));
-        fdn_task_cancellation_unbind(fdn_blocking_cancellation_requested, job);
+        fdn_blocking_work(job);
         fdn_blocking_lock(executor);
         fdn_blocking_push(&executor->complete_head, &executor->complete_tail, job);
         fdn_blocking_unlock(executor);
         fdn_task_external_source_notify(executor->source);
     }
+    fdn_stack_thread_leave(spare);
 #if defined(_WIN32)
     return 0;
 #else
@@ -290,6 +296,31 @@ static fdn_blocking_executor *fdn_blocking_open(void) {
     return executor;
 }
 
+static void fdn_blocking_submit(fdn_blocking_job *job) {
+    fdn_blocking_executor *executor = job->executor;
+    fdn_blocking_lock(executor);
+    if (executor->jobs > executor->worker_count) {
+        fdn_blocking_start_worker(executor);
+    }
+    fdn_blocking_push(&executor->pending_head, &executor->pending_tail, job);
+    fdn_blocking_signal_work(executor);
+    fdn_blocking_unlock(executor);
+}
+
+/* A thread that could only sleep until the work is over does the work itself. */
+static void fdn_blocking_start(void *context, bool alone) {
+    fdn_blocking_job *job = context;
+    if (!alone) {
+        fdn_blocking_submit(job);
+        return;
+    }
+    const bool previous = fdn_task_cancellation_enter(false);
+    fdn_task_cancellation_leave(false);
+    fdn_blocking_work(job);
+    fdn_task_cancellation_leave(previous);
+    fdn_task_wake(job->task, FDN_BLOCKING_READY);
+}
+
 static void fdn_blocking_cancel_wait(fdn_task *task, void *context) {
     fdn_blocking_job *job = context;
     if (job == NULL || job->task != task) {
@@ -298,8 +329,8 @@ static void fdn_blocking_cancel_wait(fdn_task *task, void *context) {
     fdn_blocking_request_cancellation(job);
 }
 
-bool fdn_blocking_poll(fdn_blocking_job **slot, void *context,
-                       fdn_blocking_work_fn work) {
+static bool fdn_blocking_poll_work(fdn_blocking_job **slot, void *context,
+                                   fdn_blocking_work_fn work, bool own) {
     fdn_task *current = fdn_task_current_get();
     if (current == NULL || slot == NULL || context == NULL || work == NULL) {
         fdn_panic_cstr("invalid blocking operation");
@@ -356,14 +387,24 @@ bool fdn_blocking_poll(fdn_blocking_job **slot, void *context,
     if (executor->jobs == SIZE_MAX) {
         fdn_panic_cstr("blocking executor job count overflow");
     }
-    if (executor->jobs >= executor->worker_count) {
-        fdn_blocking_start_worker(executor);
-    }
     ++executor->jobs;
-    fdn_blocking_push(&executor->pending_head, &executor->pending_tail, job);
-    fdn_blocking_signal_work(executor);
     fdn_blocking_unlock(executor);
+    if (own) {
+        fdn_task_hold(current, fdn_blocking_start, job);
+    } else {
+        fdn_blocking_submit(job);
+    }
     return false;
+}
+
+/* Native code can notice that another thread runs it: its thread-local values, those of the program
+   in a callback, and a signal that ends its call because it came to the main thread. */
+bool fdn_blocking_poll(fdn_blocking_job **slot, void *context, fdn_blocking_work_fn work) {
+    return fdn_blocking_poll_work(slot, context, work, false);
+}
+
+bool fdn_blocking_poll_own(fdn_blocking_job **slot, void *context, fdn_blocking_work_fn work) {
+    return fdn_blocking_poll_work(slot, context, work, true);
 }
 
 size_t fdn_blocking_live_jobs(void) {

@@ -45,12 +45,12 @@ enum nativeUnitOperand {
     SourceLine
 }
 
-fn nativeUnitByte(code bytes.Bytes, at u64) u64 {
-    const value = code.At(at) else error { discard error return 256 }
-    value
+fn nativeUnitByte(code byteTable, at u64) u64 {
+    if at >= code.length return 256
+    code.at(at)
 }
 
-fn nativeUnitOpcode(code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
+fn nativeUnitOpcode(code byteTable, at u64, kind nativeUnitOperand) bool {
     if at == 0 return false
     const last = nativeUnitByte(code, at - 1)
     match kind {
@@ -152,7 +152,7 @@ fn nativeUnitOrder(&values wordTable, width u64, size u64) bool {
     true
 }
 
-fn nativeUnitWord(code bytes.Bytes, at u64) u64 {
+fn nativeUnitWord(code byteTable, at u64) u64 {
     nativeUnitByte(code, at) | (nativeUnitByte(code, at + 1) << 8) |
         (nativeUnitByte(code, at + 2) << 16) | (nativeUnitByte(code, at + 3) << 24)
 }
@@ -161,7 +161,7 @@ fn nativeUnitWord(code bytes.Bytes, at u64) u64 {
 /// for an address, whose page goes through X16, or for a line in W16. The
 /// descriptor of a thread value on macOS goes through X0. Zero stands for
 /// anything else.
-fn nativeUnitWords(code bytes.Bytes, at u64, kind nativeUnitOperand) u64 {
+fn nativeUnitWords(code byteTable, at u64, kind nativeUnitOperand) u64 {
     const first = nativeUnitWord(code, at)
     const second = nativeUnitWord(code, at + 4)
     match kind {
@@ -238,7 +238,7 @@ struct nativeUnitLayout {
     }
 
     /// Take an operand that the program still has to fill in.
-    fn operand(&self, code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
+    fn operand(&self, code byteTable, at u64, kind nativeUnitOperand) bool {
         if !self.arm return self.rel32(code, at, kind)
         if at < self.next || at >= self.size || at % 4 != 0 || self.size - at < 4 return false
         const words = nativeUnitWords(code, at, kind)
@@ -253,7 +253,7 @@ struct nativeUnitLayout {
     }
 
     /// Take an address that names code of this unit.
-    fn part(&self, code bytes.Bytes, site nativePartSite) bool {
+    fn part(&self, code byteTable, site nativePartSite) bool {
         self.arm && site.target < self.size && site.target % 4 == 0 &&
             self.operand(code, site.offset, .Address)
     }
@@ -272,7 +272,7 @@ struct nativeUnitLayout {
     /// Take a table of call places. An entry either comes next or is known already,
     /// and one that is known began before this chain of calls, so no trace turns
     /// in a circle.
-    fn table(&self, code bytes.Bytes, start u64, end u64) bool {
+    fn table(&self, code byteTable, start u64, end u64) bool {
         if self.arm || start < self.described || end > self.size || start >= end return false
         if self.entry >= start && self.entry < end return false
         self.described = end
@@ -315,7 +315,7 @@ struct nativeUnitLayout {
         }
     }
 
-    fn rel32(&self, code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
+    fn rel32(&self, code byteTable, at u64, kind nativeUnitOperand) bool {
         if at < self.next || at >= self.size || self.size - at < 4 return false
         if self.entry >= at && self.entry < at + 4 return false
         if !self.recorded(at, kind) && !nativeUnitOpcode(code, at, kind) return false
