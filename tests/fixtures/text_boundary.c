@@ -100,8 +100,10 @@ static void *text_finish(void *raw) {
     fdn_string_drop(wait->result);
     *wait->result = made;
     const int32_t length = (int32_t)(text_sum(wait->value) % 1000003U);
-    fdn_reactor_complete(wait->operation, length);
+    /* The program may end as soon as the operation is complete. */
+    fdn_reactor_operation *operation = wait->operation;
     fdn_dealloc(wait);
+    fdn_reactor_complete(operation, length);
     return NULL;
 }
 
