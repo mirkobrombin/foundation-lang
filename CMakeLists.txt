@@ -3775,6 +3775,15 @@ if(BUILD_TESTING)
                 -DBACKEND=forge
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-tests.cmake
         )
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(
+                NAME tooling.test.cli.memory
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-memory
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-test-memory.cmake
+            )
+        endif()
         add_test(
             NAME compiler.run.loop-steps
             COMMAND ${CMAKE_COMMAND}

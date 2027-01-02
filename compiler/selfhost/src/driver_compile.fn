@@ -1182,16 +1182,43 @@ fn runCompilerTestSuite(
 ) i32 {
     var tests = compilerSelectedTests(&program, &options)
     if tests.len() == 0 return compilerTestSummary(0, 0)
-    const executable = path.Join(temporary, compilerTargetExecutableName(target.platform, "tests"))
     const generated = writeCompilerGeneratedProgram(
         input, &program, &target, &options, temporary, "tests", .None, &tests,
         !text.IsEmpty(ltoClang)) else {
         options.missed = program.missed
         return 1
     }
+    // Only an object in memory has a size yet. The runtime and the lines add less than the rest.
+    const size = options.object.length * 2 + 16777216
+    const memory = if options.object.length == 0 { "" } else {
+        createCompilerMemoryDirectory(size)
+    }
+    options.memory = if text.IsEmpty(memory) { "" } else { path.Join(memory, "tests") }
+    const result = compileTestSuite(&program, &tests, &target, &options, generated, temporary,
+        root, compiler, ltoClang)
+    if !text.IsEmpty(memory) { removeCompilerTempDirectory(memory) }
+    result
+}
+
+// Links the program of the tests in memory or in a directory, and runs each test.
+fn compileTestSuite(
+    &program firProgram,
+    &tests wordTable,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions,
+    generated String,
+    directory String,
+    root String,
+    compiler String,
+    ltoClang String
+) i32 {
+    const usual = path.Join(directory, compilerTargetExecutableName(target.platform, "tests"))
     const compiled = compileGeneratedProgram(
-        compiler, ltoClang, &target, generated, executable, root, &options, true)
+        compiler, ltoClang, &target, generated, usual, root, &options, true)
     if compiled != 0 return compiled
+    var executable = if text.IsEmpty(options.memory) { text.Copy(usual) } else {
+        text.Copy(options.memory)
+    }
     var passed u64 = 0
     var index u64 = 0
     while index < tests.len() {
@@ -1200,6 +1227,15 @@ fn runCompilerTestSuite(
         }
         var arguments = newArena<String>()
         discard arguments.add(format.U64(index))
+        // A system may forbid programs there, or clear that memory when the user logs out.
+        if executable != usual && !memoryProgramRuns(executable) {
+            executable = text.Copy(usual)
+            if !linkGeneratedProgram(
+                generated, usual, compilerRuntimeArchive(compiler, root, &target), &options) {
+                compilerProcessFailure("cannot write " + usual)
+                return 1
+            }
+        }
         if runCompilerTest(name, executable, &arguments) {
             passed += 1
         }

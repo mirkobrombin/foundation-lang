@@ -100,6 +100,10 @@ reuse compiled code between tests and across runs. LLVM supports the same
 option with a matching Clang and LLD on Linux or macOS. Each test still runs
 in its own process. The cache stores compiled code, never test results.
 
+Forge writes the program of the tests to `/dev/shm` on Linux when `/tmp` is on a disk, and removes
+it behind the last test. It uses `/tmp` when that memory has too little room or runs no programs,
+when another linker has to write the program, or when `TMPDIR` names another place.
+
 ## Build and output
 
 `build`, `run`, and `test` default to LLVM. Select `--backend c` for C11 or
