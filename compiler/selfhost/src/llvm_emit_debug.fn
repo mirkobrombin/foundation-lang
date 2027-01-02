@@ -688,12 +688,12 @@ fn llvmDebugBeginFunction(
         llvmSetLocation(&state, function.sourceSpan)
         return ""
     }
-    var types = if function.diverges {
+    var types = if function.diverges || module.debugLines {
         "null"
     } else {
         llvmDebugType(&module, &program, &function.returnType)
     }
-    var parameter u64 = 0
+    var parameter = if module.debugLines { function.parameters.len() } else { 0 }
     while parameter < function.parameters.len() {
         const local = cU64At(&function.parameters, parameter)
         var valueType = llvmLocalTypeAt(&function, local)
@@ -702,6 +702,33 @@ fn llvmDebugBeginFunction(
     }
     const name = llvmDebugFunctionName(&function)
     llvmDebugBeginSubprogram(&module, &function, &state, sourcePath, name, types)
+}
+
+/// Notes the names that a trace shows for the calls of a function. The subprogram holds their
+/// number in a field that only virtual functions write out, so the copies that LLVM makes keep it.
+fn llvmListFunction(
+    &module llvmModuleEmission,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    sourcePath String
+) void {
+    const node = llvmDebugReserve(&module)
+    const packageName = if function.packageName == "" { "main" } else { "" + function.packageName }
+    const source = if function.sourcePath == "" { "" + sourcePath } else {
+        "" + function.sourcePath
+    }
+    llvmDebugNode(&module, node, "!{!" + llvmDebugString(packageName) + ", !" +
+        llvmDebugString(cTraceFunctionName(&function)) + ", !" + llvmDebugString(source) + "}")
+    discard module.listedFunctions.add($node)
+    state.debugSubprogram = state.debugSubprogram + ", virtualIndex: " +
+        format.U64(module.listedFunctions.len())
+}
+
+/// A function that a call enters by name, as a trace shows it. C has no package.
+fn llvmListedNative(packageName String, name String, source String, span sourceSpan) String {
+    "!{!" + llvmDebugString(packageName) + ", !" + llvmDebugString(name) + ", !" +
+        llvmDebugString(source) + ", i32 " + format.U64(span.line) + ", i32 " +
+        format.U64(span.column) + "}"
 }
 
 /// The entry through which function values reach a function has a name, but no lines, so a
@@ -746,7 +773,9 @@ fn llvmDebugBeginSubprogram(
 }
 
 fn llvmDebugLocation(&state llvmFunctionEmission, line u64, column u64) String {
-    "!DILocation(line: " + format.U64(line) + ", column: " + format.U64(column) + ", scope: " +
+    // The field of LLVM has two bytes.
+    const place = if column < 65535 { column } else { 65535 }
+    "!DILocation(line: " + format.U64(line) + ", column: " + format.U64(place) + ", scope: " +
         state.debugScope + ")"
 }
 
@@ -827,6 +856,10 @@ fn llvmDebugDeclareLocals(
     &state llvmFunctionEmission
 ) void {
     if state.debugScope == "" return
+    if module.debugLines {
+        llvmDebugNode(&module, "" + state.debugScope, state.debugSubprogram + ")")
+        return
+    }
     var declarations = llvmDebugDeclarations(&function)
     var retained = ""
     var local u64 = 0
@@ -866,7 +899,7 @@ fn llvmEmitDebugModule(
     llvmWrite(&builder, "!0 = distinct !DICompileUnit(language: DW_LANG_C11, file: !1, " +
         "producer: \"Foundation Lang " + packageVersionString(packageSDKVersion()) +
         "\", isOptimized: true, runtimeVersion: 0, " +
-        "emissionKind: FullDebug)\n")
+        "emissionKind: " + if module.debugLines { "NoDebug" } else { "FullDebug" } + ")\n")
     llvmWrite(&builder, "!1 = " + llvmDebugFileText(sourcePath) + "\n")
     llvmWrite(&builder, "!2 = !{i32 2, !\"Debug Info Version\", i32 3}\n")
     if windows {
@@ -875,4 +908,14 @@ fn llvmEmitDebugModule(
         llvmWrite(&builder, "!3 = !{i32 2, !\"Dwarf Version\", i32 5}\n")
     }
     llvmWrite(&builder, llvmFinish(&module.debugNodes))
+    if module.listsCalls {
+        llvmWrite(&builder, "!fdn.functions = !{")
+        var index u64 = 0
+        while index < module.listedFunctions.len() {
+            if index != 0 { llvmWrite(&builder, ", ") }
+            llvmWrite(&builder, cStringAt(&module.listedFunctions, index))
+            index += 1
+        }
+        llvmWrite(&builder, "}\n")
+    }
 }

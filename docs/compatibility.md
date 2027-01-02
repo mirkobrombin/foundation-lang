@@ -120,6 +120,13 @@ stack. `fdn_frame_current` returns an expanded copy of the chain that stays vali
 on the same thread, so native code sees ordinary frames. Read the chain through `fdn_frame_current`
 instead of the slot. Libraries and ARM64 programs keep one linked frame for each call.
 
+LLVM's objects for Linux on x86-64 link a frame only around calls into C and the runtime as well.
+Such a frame holds 6 in `native_boundary`, the table of its object in `package_name`, the saved RBP of
+the function in `function_name` and one more than the number of its place in `line`. The table gives
+the places of all other calls by their return addresses. Without an RBP the linked frames go on
+behind it. `fdn_frame_current` expands these frames too.
+A program that uses a Foundation library keeps one linked frame for each call.
+
 PII minor 5 records the targets that the package manifest declares as a sorted `targets` array after
 `target`. An interface for a package without `target` directives omits the field and keeps its
 minor level and bytes.

@@ -696,6 +696,10 @@ fdn_frame **fdn_frame_open(fdn_frame *frame, const char *package_name, const cha
 #define FDN_FRAME_ENTERED 4
 /* The frame of a function that C enters by a name of its own. Its package name is the note. */
 #define FDN_FRAME_NAMED 5
+/* The frame around a call into C of code that lists its calls. Its package name is the table, its
+   function name the saved RBP of the function and its line one more than a place, or zero. Without
+   an RBP the linked frames go on behind it. */
+#define FDN_FRAME_LISTED 6
 /* What the function that owns a table says about itself: whether C enters it, whether it keeps
    its frame in a task, and above them the bytes between the end of its stack and its RBP. */
 #define FDN_FRAME_NATIVE 1U
@@ -719,6 +723,97 @@ typedef struct fdn_frame_function {
     uint32_t caller;
     uint32_t native_boundary;
 } fdn_frame_function;
+
+/* The table of the calls of an object of LLVM. The parts lie at these distances from its start.
+   The number of calls of each section of the code follows, and then for each call the distance
+   from there to the address that it returns to and one more than its place. */
+typedef struct fdn_calls {
+    uint32_t sections;
+    uint32_t calls;
+    uint32_t places;
+    uint32_t functions;
+    uint32_t texts;
+    uint32_t reserved;
+} fdn_calls;
+
+typedef struct fdn_calls_entry {
+    int32_t address;
+    uint32_t place;
+} fdn_calls_entry;
+
+/* Added to the place of a call in a function that links a frame of its own. */
+#define FDN_CALLS_LAST 0x80000000U
+
+/* The place of a call, and one more than the place that called its function, when the code of the
+   function was put there. */
+typedef struct fdn_calls_place {
+    uint32_t function;
+    uint32_t line;
+    uint32_t column;
+    uint32_t caller;
+} fdn_calls_place;
+
+/* One more than where the name of the package begins, or zero for a function of C. */
+typedef struct fdn_calls_function {
+    uint32_t package_name;
+    uint32_t function_name;
+    uint32_t source_file;
+} fdn_calls_function;
+
+static const fdn_calls_place *fdn_calls_place_at(const fdn_frame *frame, uint32_t place) {
+    const fdn_calls *table = (const fdn_calls *)(const void *)frame->package_name;
+    return (const fdn_calls_place *)(const void *)((const char *)table + table->places) + place - 1;
+}
+
+static uint32_t fdn_calls_count(const fdn_frame *frame) {
+    uint32_t count = 0;
+    for (uint32_t place = frame->line; place != 0;
+         place = fdn_calls_place_at(frame, place)->caller) {
+        ++count;
+    }
+    return count;
+}
+
+static fdn_frame fdn_calls_read(const fdn_frame *frame, uint32_t index) {
+    const fdn_calls *table = (const fdn_calls *)(const void *)frame->package_name;
+    const char *texts = (const char *)table + table->texts;
+    const fdn_calls_place *place = fdn_calls_place_at(frame, frame->line);
+    fdn_frame shown = *frame;
+    for (; index > 0; --index) place = fdn_calls_place_at(frame, place->caller);
+    const fdn_calls_function *function =
+        (const fdn_calls_function *)(const void *)((const char *)table + table->functions) +
+        place->function;
+    shown.package_name = function->package_name == 0 ? NULL : texts + function->package_name - 1;
+    shown.function_name = texts + function->function_name;
+    shown.source_file = texts + function->source_file;
+    shown.line = place->line;
+    shown.column = place->column;
+    shown.native_boundary = function->package_name == 0;
+    return shown;
+}
+
+/* Finds the call that returns to an address. The addresses rise within a section. */
+static const fdn_calls_entry *fdn_calls_find(const fdn_calls *table, const char *address) {
+    const uint32_t *counts = (const uint32_t *)(const void *)(table + 1);
+    const fdn_calls_entry *entries =
+        (const fdn_calls_entry *)(const void *)((const char *)table + table->calls);
+    for (uint32_t section = 0; section < table->sections; entries += counts[section], ++section) {
+        uint32_t low = 0;
+        uint32_t high = counts[section];
+        while (low < high) {
+            const uint32_t middle = low + (high - low) / 2;
+            const uintptr_t found =
+                (uintptr_t)&entries[middle] + (uintptr_t)(intptr_t)entries[middle].address;
+            if (found == (uintptr_t)address) return &entries[middle];
+            if (found < (uintptr_t)address) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+    }
+    return NULL;
+}
 
 #if defined(FDN_FRAME_OUTSIDE)
 void fdn_frame_enter_generated(fdn_frame *frame) {
@@ -761,6 +856,7 @@ static uint32_t fdn_frame_count(const fdn_frame *frame) {
     fdn_frame_function function;
     uint32_t distance = frame->line;
     uint32_t count = 1;
+    if (frame->native_boundary == FDN_FRAME_LISTED) return fdn_calls_count(frame);
     if (!fdn_frame_recorded(frame)) {
         return 1;
     }
@@ -775,6 +871,7 @@ static uint32_t fdn_frame_count(const fdn_frame *frame) {
 /* What a trace shows for one of the calls behind a frame, the innermost first. */
 static fdn_frame fdn_frame_read(const fdn_frame *frame, uint32_t index) {
     fdn_frame shown = *frame;
+    if (frame->native_boundary == FDN_FRAME_LISTED) return fdn_calls_read(frame, index);
     if (frame->native_boundary == FDN_FRAME_NAMED) {
         shown.package_name = NULL;
         shown.native_boundary = 1;
@@ -808,6 +905,8 @@ typedef struct fdn_frame_walk {
     const char *base;
     /* Where the stack ended at a call into C whose function was not shown yet. */
     const char *outside;
+    /* The table of the code that the saved RBP belongs to, if it lists its calls. */
+    const fdn_calls *calls;
 } fdn_frame_walk;
 
 /* What a function leaves at the place that its RBP points to. */
@@ -927,7 +1026,8 @@ static const fdn_frame *fdn_frame_take(fdn_frame_walk *walk) {
     const fdn_frame *frame = walk->linked;
     walk->linked = frame->previous;
 #if defined(FDN_FRAME_OUTSIDE)
-    if (frame->native_boundary >= FDN_FRAME_RECORDED) {
+    if (frame->native_boundary >= FDN_FRAME_RECORDED &&
+        frame->native_boundary != FDN_FRAME_LISTED) {
         walk->outside = frame->native_boundary == FDN_FRAME_NAMED ? frame->package_name
                                                                   : frame->function_name;
     }
@@ -1000,8 +1100,42 @@ static const fdn_frame *fdn_frame_caller(fdn_frame_walk *walk) {
                           end + (function.native_boundary & ~(uint32_t)15));
 }
 
+/* The next caller that lists its calls, or NULL where C called. */
+static const fdn_frame *fdn_calls_next(fdn_frame_walk *walk) {
+    const fdn_calls *table = walk->calls;
+    const char *base = walk->base;
+    walk->calls = NULL;
+    walk->base = NULL;
+    for (;;) {
+        fdn_frame_return caller;
+        (void)memcpy(&caller, base, sizeof(caller));
+        const fdn_calls_entry *entry = fdn_calls_find(table, caller.address);
+        uint32_t place;
+        /* The stack of a caller lies above. */
+        if (entry == NULL || (uintptr_t)caller.base <= (uintptr_t)base) return NULL;
+        base = caller.base;
+        place = entry->place & ~FDN_CALLS_LAST;
+        if ((entry->place & FDN_CALLS_LAST) != 0) {
+            base = NULL;
+            if (place == 0) return NULL;
+        }
+        if (place == 0) continue;
+        walk->calls = base == NULL ? NULL : table;
+        walk->base = base;
+        memset(&walk->shown, 0, sizeof(walk->shown));
+        walk->shown.package_name = (const char *)table;
+        walk->shown.line = place;
+        walk->shown.native_boundary = FDN_FRAME_LISTED;
+        return &walk->shown;
+    }
+}
+
 static const fdn_frame *fdn_frame_next(fdn_frame_walk *walk) {
     const fdn_frame *frame;
+    if (walk->calls != NULL) {
+        frame = fdn_calls_next(walk);
+        if (frame != NULL) return frame;
+    }
     while (walk->base != NULL) {
         fdn_frame_return caller;
         uint32_t distance;
@@ -1044,6 +1178,10 @@ static const fdn_frame *fdn_frame_next(fdn_frame_walk *walk) {
         if (frame->native_boundary == FDN_FRAME_STACKED) {
             walk->base = (const char *)frame + sizeof(*frame);
         }
+        if (frame->native_boundary == FDN_FRAME_LISTED && frame->function_name != NULL) {
+            walk->calls = (const fdn_calls *)(const void *)frame->package_name;
+            walk->base = frame->function_name;
+        }
         return frame;
     }
 }
@@ -1052,6 +1190,7 @@ static const fdn_frame *fdn_frame_first(fdn_frame_walk *walk) {
     walk->linked = fdn_frame_current_slot;
     walk->base = NULL;
     walk->outside = NULL;
+    walk->calls = NULL;
 #if defined(FDN_FRAME_OUTSIDE)
     /* What C was called from lies above everything that runs now. */
     if ((uintptr_t)fdn_frame_outside_slot > (uintptr_t)__builtin_frame_address(0)) {
@@ -1130,6 +1269,9 @@ static fdn_frame *fdn_frame_copy(void) {
     size_t at = 0;
     for (frame = fdn_frame_first(&walk); frame != NULL; frame = fdn_frame_next(&walk)) {
         count += fdn_frame_count(frame);
+    }
+    if (count == 0) {
+        return NULL;
     }
     if (count > copies->capacity) {
         fdn_frame *frames = realloc(copies->frames, count * sizeof(*frames));

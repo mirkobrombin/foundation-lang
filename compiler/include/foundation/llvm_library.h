@@ -62,6 +62,10 @@
       (void *target, const uint8_t *triple, const uint8_t *cpu, const uint8_t *features,           \
        int32_t position_independent),                                                              \
       (target, triple, cpu, features, position_independent))                                       \
+    X(int32_t, foundation_llvm_prepare_calls, (void *module), (module))                            \
+    X(int32_t, foundation_llvm_emit_calls,                                                         \
+      (void *machine, void *module, const uint8_t *path, char **message),                          \
+      (machine, module, path, message))                                                            \
     X(int32_t, foundation_llvm_write_thin_modules,                                                 \
       (void *module, const uint8_t *output, bool batched, void *machine),                          \
       (module, output, batched, machine))                                                          \

@@ -96,7 +96,7 @@ fn firFrameHashCall(&program firProgram, id u64) bool {
     }
 }
 
-// These SDK ABI calls never panic or call back, so a trace never needs their frame.
+// These SDK ABI calls never call back, and no trace names them. Those that allocate can still fail.
 fn firFrameRuntimeLeaf(&program firProgram, id u64, callerPackage String) bool {
     if firFrameMemoryCall(&program, id) return true
     // Work that a backend has instructions for cannot fail either.
@@ -112,22 +112,31 @@ fn firFrameRuntimeLeaf(&program firProgram, id u64, callerPackage String) bool {
     }
 }
 
-// Reads of a text, which report what is wrong with it as a result.
-fn firFrameReads(symbol String) bool {
-    symbol == "foundation_runtime_string_byte_at" ||
-        symbol == "foundation_runtime_string_slice" || symbol == "foundation_text_slice" ||
+/// Whether a leaf of the runtime takes or returns memory. That can fail after all, and then the
+/// trace shows who called it.
+fn firFrameLeafAllocates(symbol String) bool {
+    symbol == "foundation_runtime_memory_resize" || firFrameCopies(symbol)
+}
+
+fn firFrameCopies(symbol String) bool {
+    symbol == "foundation_runtime_string_slice" || symbol == "foundation_text_slice" ||
         symbol == "foundation_runtime_string_copy" || symbol == "foundation_text_copy" ||
         symbol == "foundation_runtime_string_from" || symbol == "foundation_text_from" ||
+        symbol == "foundation_runtime_json_read_plain_string" ||
+        symbol == "foundation_text_json_plain" ||
+        symbol == "foundation_runtime_json_read_number" ||
+        symbol == "foundation_text_json_number"
+}
+
+// Reads of a text, which report what is wrong with it as a result.
+fn firFrameReads(symbol String) bool {
+    firFrameCopies(symbol) || symbol == "foundation_runtime_string_byte_at" ||
         symbol == "foundation_runtime_string_find" ||
         symbol == "foundation_runtime_string_find_from" ||
         symbol == "foundation_runtime_string_starts_with" ||
         symbol == "foundation_runtime_string_ends_with" ||
         symbol == "foundation_runtime_string_matches_at" ||
         symbol == "foundation_runtime_string_next_json_string_byte" ||
-        symbol == "foundation_runtime_json_read_plain_string" ||
-        symbol == "foundation_text_json_plain" ||
-        symbol == "foundation_runtime_json_read_number" ||
-        symbol == "foundation_text_json_number" ||
         symbol == "foundation_runtime_json_scan_number"
 }
 

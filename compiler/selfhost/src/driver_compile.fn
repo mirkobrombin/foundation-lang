@@ -763,6 +763,11 @@ fn emitCompilerProgram(
         target.sharedRuntime = options.sharedPackages.len() != 0
         var emission = compilerEmissionTarget(&target)
         emission.incremental = incremental
+        // The code of other systems and of a later link keeps its frames. A shared runtime can be
+        // older than this compiler.
+        emission.listsCalls = !bitcode && !target.sharedRuntime &&
+            sameTarget(target.platform, .Linux) &&
+            tripleArchitecture(target.selection.triple) == "x86_64"
         emission.batchCandidate = bitcode && program.consumeBodies &&
             sameTarget(target.platform, .Linux)
         const module = if tests.len() != 0 {

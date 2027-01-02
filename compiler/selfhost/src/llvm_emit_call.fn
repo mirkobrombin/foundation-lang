@@ -816,10 +816,15 @@ fn llvmEmitDirectCall(
     }
     const rare = match state.rareCallee { Some(id): id == call.function None: false }
     llvmWrite(&invocation, if rare { ") cold noinline" } else { ")" })
+    const enters = !target.hasBody && !firFrameRuntimeLeaf(&program, call.function, callerPackage)
+    if enters && module.listsCalls {
+        llvmWrite(&invocation, ", !fdn.native !{" +
+            llvmListedNative("", symbol, target.sourcePath, target.sourceSpan) + "}")
+    }
     const callText = llvmFinish(&invocation)
     var frame = ""
     var previous = ""
-    if !target.hasBody && !firFrameRuntimeLeaf(&program, call.function, callerPackage) {
+    if enters && !module.listsCalls {
         frame = llvmNextTemporary(&state)
         llvmStackSlot(&state, frame, "%fdn.frame")
         const symbolName = llvmStringConstantName(&module, symbol)

@@ -48,6 +48,10 @@ fn llvmEmitFunctionDeclarations(
                 llvmNamedFunctionSignature(
                     &program, &selected, true, symbol)
             )
+            if module.listsCalls && !firFrameLeafAllocates(symbol) && firFrameRuntimeLeaf(
+                &program, function, "" + selected.packageName) {
+                llvmLeaveUnlinked(&module, symbol)
+            }
         }
         function += 1
     }
@@ -243,6 +247,7 @@ struct llvmEmissionTarget {
     debugMetadata bool = true
     shortByteOperations bool
     sharedRuntime bool = false
+    listsCalls bool = false
 }
 
 fn hostLlvmEmissionTarget() llvmEmissionTarget {
@@ -313,6 +318,13 @@ fn emitSelfHostedLlvmImpl(
         llvmAssignPartitionSymbols(&program)
     }
     module.debugMetadata = target.debugMetadata
+    module.listsCalls = target.listsCalls && !module.incremental
+    if module.listsCalls {
+        module.frameSlot = true
+        // The table needs the lines, which no debugger reads then.
+        module.debugLines = !target.debugMetadata
+        module.debugMetadata = true
+    }
     module.debugSources = copyFirStringArena(&source.debugSources)
     module.shortByteOperations = target.shortByteOperations && !libraryBuild
     module.keepsBlocks = llvmKeepsBlocks(&program, target, libraryBuild, module.incremental)
