@@ -9551,6 +9551,24 @@ if(BUILD_TESTING)
             )
         endforeach()
         add_test(
+            NAME compiler.debug.forwarders-llvm
+            COMMAND ${CMAKE_COMMAND}
+                -DBACKEND=llvm
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/debug/forwarders.fn
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/debug-forwarders-llvm-test
+                -DGDB=${FOUNDATION_GDB}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-debug-forwarders.cmake
+        )
+        add_test(
+            NAME compiler.debug.chain-build
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/debug-chain-build-test
+                -DTIMEOUT=10
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-debug-chain-build.cmake
+        )
+        add_test(
             NAME compiler.debug.gdb
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
