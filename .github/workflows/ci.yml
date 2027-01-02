@@ -192,10 +192,12 @@ jobs:
           -P tools/release/package-sdk.cmake
 
   windows:
-    name: ${{ matrix.name }}
+    name: ${{ matrix.name }} (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
+        name: [Windows MSVC, Windows MSVC with Forge, Windows ARM64 with Forge]
+        part: [compiler, programs]
         include:
           - name: Windows MSVC
             os: windows-2025
@@ -222,6 +224,9 @@ jobs:
             seed-archive: foundation-1.7.8-windows-aarch64.zip
             seed-sha256: 56f9e5d99d7d10b5c41db422af960205325540dc31b68141e47e4144101a6c16
     runs-on: ${{ matrix.os }}
+    env:
+      # One part runs the tests with these names and the other one all the rest.
+      COMPILER_TESTS: '^compiler[.](selfhost|emit)[.]'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -318,21 +323,30 @@ jobs:
           -P tests/prepare-host-locks.cmake
 
       - name: Verify self-hosted compiler
+        if: matrix.part == 'compiler'
         run: >-
           cmake --build build/windows --config Release
           --target foundation_selfhost_verify
 
+      # The other part does this when it verifies the compiler.
+      - name: Copy the prepared locks for stage0
+        if: matrix.part == 'programs'
+        run: cmake --build build/windows --config Release --target foundation_stage0_sdk
+
       - name: Test
         shell: cmd
+        env:
+          SELECT: ${{ matrix.part == 'compiler' && '-R' || '-E' }}
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS_PATH=%%i
           call "%VS_PATH%\Common7\Tools\VsDevCmd.bat" -arch=${{ matrix.msvc-architecture }} -host_arch=${{ matrix.msvc-architecture }}
           for /L %%i in (1,1,%FOUNDATION_CI_PASSES%) do (
             echo CTest pass %%i of %FOUNDATION_CI_PASSES%
-            ctest --test-dir build/windows -C Release --output-on-failure --parallel 4 || exit /b 1
+            ctest --test-dir build/windows -C Release --output-on-failure --parallel 4 %SELECT% "%COMPILER_TESTS%" || exit /b 1
           )
 
       - name: Package SDK
+        if: matrix.part == 'compiler'
         shell: pwsh
         run: >-
           cmake
