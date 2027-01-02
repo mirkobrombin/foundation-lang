@@ -18,6 +18,11 @@ struct entry {
     slot usize
 }
 
+struct stored<T> {
+    turn u64
+    value Option<T>
+}
+
 // Values that leave in the order of their priority, the lowest first. Values
 // of the same priority leave in the order they came.
 @concurrent.Transferable()
@@ -28,10 +33,9 @@ struct Heap<T> {
     // queue whose tickets nobody uses keeps no positions.
     places array.Array<usize>
     followed bool
-    // Holds the turn in which each slot was filled, zero when it is free.
-    turns array.Array<u64>
     free array.Array<usize>
-    values array.Array<Option<T>>
+    // Each slot has a turn, zero when it is free.
+    values array.Array<stored<T>>
     turn u64
 
     // Counts the values.
@@ -48,25 +52,24 @@ struct Heap<T> {
     fn Push(&self, $value T, priority i64) Ticket {
         self.turn += 1
         const turn = self.turn
+        const held = stored<T> { turn = turn value = .Some(value) }
         const slot = match self.free.Pop() {
-            Some(used): used
-            None: self.widen()
+            Some(used): {
+                self.values[used] = held
+                used
+            }
+            None: {
+                const next = self.values.Len()
+                self.values.Push($held)
+                if self.followed { self.places.Push(0) }
+                next
+            }
         }
-        self.values[slot] = .Some(value)
-        self.turns[slot] = turn
         const last = self.order.Len()
         const added = entry { rank = rankOf(priority) turn = turn slot = slot }
         self.order.Push(added)
         self.rise(last, added)
         Ticket { slot = slot turn = turn }
-    }
-
-    fn widen(&self) usize {
-        const slot = self.values.Len()
-        self.values.Push(.None)
-        self.turns.Push(0)
-        if self.followed { self.places.Push(0) }
-        slot
     }
 
     // Takes the first value out.
@@ -80,13 +83,13 @@ struct Heap<T> {
     fn Peek(self, visit fn(T, i64) void) bool {
         if self.order.Len() == 0 return false
         const first = self.order[0]
-        show<T>(self.values[first.slot], priorityOf(first.rank), visit)
+        show<T>(self.values[first.slot].value, priorityOf(first.rank), visit)
     }
 
     // Reports whether the value of a ticket is still here.
     fn Has(self, ticket Ticket) bool {
-        ticket.slot < self.turns.Len() &&
-            self.turns[ticket.slot] == ticket.turn
+        ticket.slot < self.values.Len() &&
+            self.values[ticket.slot].turn == ticket.turn
     }
 
     // Takes the value of a ticket out, wherever it is.
@@ -116,12 +119,14 @@ struct Heap<T> {
     fn take(&self, at usize) Option<T> {
         const slot = self.order[at].slot
         const last = self.order.Pop() else { return .None }
-        self.turns[slot] = 0
+        const removed = replace self.values[slot] with stored<T> { turn = 0 value = .None }
         self.free.Push(slot)
         if at < self.order.Len() {
             self.settle(at, last)
         }
-        replace self.values[slot] with .None
+        const stored { turn value } = removed
+        discard turn
+        value
     }
 
     fn put(&self, at usize, moved entry) void {
@@ -185,9 +190,8 @@ fn New<T>() Heap<T> {
         order = array.New<entry>()
         places = array.New<usize>()
         followed = false
-        turns = array.New<u64>()
         free = array.New<usize>()
-        values = array.New<Option<T>>()
+        values = array.New<stored<T>>()
         turn = 0
     }
 }
