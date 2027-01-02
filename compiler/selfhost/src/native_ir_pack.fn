@@ -50,6 +50,8 @@ struct irPacking {
     streams wordTable = newWordTable()
     // The place of every access, in the order of the body.
     accesses wordTable = newWordTable()
+    // By place, the register with its address in the round being written on ARM64, or zero.
+    rows wordTable = newWordTable()
     // Words of the frame that the body reads in every round, two words each: the displacement
     // and the register that holds the word instead.
     slots wordTable = newWordTable()
@@ -790,6 +792,26 @@ fn irPackLiteral(&unit irUnit, &packing irPacking, item irInstruction) bool {
     true
 }
 
+/// Read or write from an address that all groups of a round share. ARM64 takes an index or a distance
+/// for sixteen bytes, not both.
+fn irReachRow(&unit irUnit, &packing irPacking, &item irInstruction, place u64) void {
+    while packing.rows.len() <= place { discard packing.rows.add(0) }
+    if packing.rows.at(place) == 0 {
+        const row = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .Address
+            target = row
+            left = item.left
+            index = item.index
+            scale = item.scale
+        })
+        packing.rows.set(place, row)
+    }
+    item.left = packing.rows.at(place)
+    item.index = 0
+    item.scale = 1
+}
+
 /// Write one group of rounds. Checks and the words of addresses are gone.
 fn irWriteGroup(&unit irUnit, &packing irPacking, block irBlock, group u64) void {
     var access u64 = 0
@@ -810,6 +832,7 @@ fn irWriteGroup(&unit irUnit, &packing irPacking, block irBlock, group u64) void
                 item.left = packing.streams.at(place * 6 + 4)
                 item.index = packing.index
                 item.displacement = group * packing.size
+                if unit.arm && packing.leaves == 0 { irReachRow(&unit, &packing, &item, place) }
             } else {
                 // Without an index, a place in the frame has a name.
                 item.frame = packing.streams.at(place * 6 + 2) != 0
@@ -1186,6 +1209,7 @@ fn irWriteGroups(
     const parent = irLoopAt(&unit, packing.loop).parent
     const loop = unit.loops.add(irLoopEdges { parent = parent before = before after = after }) + 1
     const start = unit.instructions.len()
+    packing.rows = newWordTable()
     var group u64 = 0
     while group < irPackGroups() {
         irWriteGroup(&unit, &packing, body, group)
