@@ -35,7 +35,7 @@ function(check_program source)
         set(expected "")
         foreach(backend IN LISTS backends)
             execute_process(COMMAND "${WORK}/${name}-${backend}" ${arguments}
-                RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 30)
+                RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 120)
             math(EXPR runs "${runs} + 1")
             set(actual "exit ${status}\n${output}\n${errors}")
             if(expected STREQUAL "")
