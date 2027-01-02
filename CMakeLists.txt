@@ -9669,6 +9669,14 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-many-contract-types.cmake
     )
     add_test(
+        NAME compiler.run.long-chain
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/long-chain-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-long-chain.cmake
+    )
+    add_test(
         NAME compiler.check.recursive-types
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>

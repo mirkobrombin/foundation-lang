@@ -42,6 +42,53 @@ struct monomorphRequests {
     }
 }
 
+struct monomorphStart {
+    id u64
+    declaration u64
+    key String
+    fresh bool
+    arguments arena<semanticType>
+    receiver monomorphDefaultReceiver
+    receiverPresent bool
+    captureReads flagTable
+}
+
+struct monomorphBody {
+    id u64
+    function firFunction
+    arguments arena<semanticType>
+    receiver monomorphDefaultReceiver
+    receiverPresent bool
+    receiverLocal Option<u64>
+    unwrappedReads flagTable
+    contractOperands flagTable
+    count u64
+    index u64 = 0
+    fold Option<u64> = .None
+    contractPending bool = false
+    methodIndex u64 = 0
+    methodStarted bool = false
+    workflowStarted bool = false
+    stepIndex u64 = 0
+    stepStarted bool = false
+    textSum bool = false
+    outer monomorphRequests
+}
+
+struct monomorphReplay {
+    requests wordTable
+    index u64 = 0
+    key Option<String> = .None
+    id u64 = 0
+    outer Option<monomorphRequests> = .None
+}
+
+enum monomorphWork {
+    Start(own monomorphStart)
+    Body(own monomorphBody)
+    Replay(own monomorphReplay)
+}
+
 struct monomorphizer {
     result own firProgram
     structs own semanticSymbolTable
@@ -58,6 +105,7 @@ struct monomorphizer {
     resumed bool = false
     names monomorphNames = monomorphNames {}
     asked monomorphRequests = monomorphRequests {}
+    work own arena<monomorphWork> = newArena<monomorphWork>()
 }
 
 fn newMonomorphizer() own monomorphizer {

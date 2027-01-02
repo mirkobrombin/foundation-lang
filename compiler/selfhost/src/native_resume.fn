@@ -232,7 +232,7 @@ struct resumeFound {
     id u64
 }
 
-fn resumeFunction(&state monomorphizer, &source firProgram, name String) resumeFound {
+fn resumeFunction(&state monomorphizer, &source firProgram, name String, key String) resumeFound {
     const old = state.names.functions.resolve(name) else {
         return resumeFound { step = .Fresh id = 0 }
     }
@@ -249,7 +249,7 @@ fn resumeFunction(&state monomorphizer, &source firProgram, name String) resumeF
         state.names.map.functions.set(old, state.result.functions.len() + 1)
         return resumeFound { step = .Fresh id = 0 }
     }
-    resumeFound { step = .Known id = resumeTake(&state, &source, 0, old) }
+    resumeFound { step = .Known id = resumeRequest(&state, &source, 0, old, .Some(text.Copy(key))) }
 }
 
 /// Take a type from the earlier build when it is there and stays the same.
@@ -281,11 +281,24 @@ fn resumeMade(&state monomorphizer, kind u64, name String, id u64) void {
 
 /// Ask for an instance of the earlier build as the code of another one does.
 fn resumeTake(&state monomorphizer, &source firProgram, kind u64, old u64) u64 {
+    const depth = state.work.len()
+    const id = resumeRequest(&state, &source, kind, old, .None)
+    monomorphWalk(&state, &source, depth)
+    id
+}
+
+fn resumeRequest(
+    &state monomorphizer,
+    &source firProgram,
+    kind u64,
+    old u64,
+    $key Option<String>
+) u64 {
     if state.result.missed return 0
     if kind == 0 && old >= 1073741824 return 0
-    if kind == 1 return resumeTakeRecord(&state, &source, old)
-    if kind == 2 return resumeTakeVariant(&state, &source, old)
-    if kind == 3 return resumeTakeContract(&state, &source, old)
+    if kind == 1 return resumeTakeRecord(&state, old)
+    if kind == 2 return resumeTakeVariant(&state, old)
+    if kind == 3 return resumeTakeContract(&state, old)
     const made = state.names.map.functions.at(old)
     if made != 0 return made - 1
     const name = cStringAt(&state.names.program.instances.functions, old)
@@ -295,7 +308,7 @@ fn resumeTake(&state monomorphizer, &source firProgram, kind u64, old u64) u64 {
             return 0
         }
         var none = emptyArena<semanticType>()
-        return instantiateMonomorphFunction(&state, &source, function, &none)
+        return queueMonomorphFunction(&state, &source, function, &none)
     }
     const id = state.result.functions.len()
     state.names.map.functions.set(old, id + 1)
@@ -308,7 +321,12 @@ fn resumeTake(&state monomorphizer, &source firProgram, kind u64, old u64) u64 {
     discard state.result.shared.add(false)
     discard state.result.instances.functions.add($name)
     state.names.taken.add(id + 1)
-    resumeReplay(&state, &source, $asked)
+    const outer = if optionStringPresent(key) {
+        var saved = monomorphRequests {}
+        state.asked.enter(&saved)
+        Option<monomorphRequests>.Some(saved)
+    } else { .None }
+    discard state.work.add(.Replay(own monomorphReplay { requests = asked key = key id = id outer = outer }))
     id
 }
 
@@ -317,16 +335,32 @@ fn resumeMove(&resume programResume, &span sourceSpan) void {
     if place != 0 { span.source = place - 1 }
 }
 
-fn resumeReplay(&state monomorphizer, &source firProgram, $requests wordTable) void {
-    var asked = requests
-    var i u64 = 0
-    while i < asked.len() && !state.result.missed {
-        discard resumeTake(&state, &source, asked.at(i) & 3, asked.at(i) / 4)
-        i += 1
+fn advanceMonomorphReplay(
+    &state monomorphizer,
+    &source firProgram,
+    &replay monomorphReplay,
+    depth u64
+) bool {
+    while replay.index < replay.requests.len() && !state.result.missed {
+        const request = replay.requests.at(replay.index)
+        replay.index += 1
+        discard resumeRequest(&state, &source, request & 3, request / 4, .None)
+        if state.work.len() > depth return true
     }
+    match replace replay.outer with .None {
+        None: {}
+        Some(saved): {
+            var outer = saved
+            discard state.asked.leave(&outer)
+            const key = replace replay.key with .None else { panic("missing monomorphization key") }
+            discard addSemanticTableSymbol(&state.functions, key, replay.id)
+            state.asked.note(0, replay.id)
+        }
+    }
+    false
 }
 
-fn resumeTakeRecord(&state monomorphizer, &source firProgram, old u64) u64 {
+fn resumeTakeRecord(&state monomorphizer, old u64) u64 {
     const made = state.names.map.records.at(old)
     if made != 0 return made - 1
     const name = cStringAt(&state.names.program.instances.records, old)
@@ -345,11 +379,11 @@ fn resumeTakeRecord(&state monomorphizer, &source firProgram, old u64) u64 {
     discard state.copiedStructs.add(state.names.program.copiedStructs.at(old))
     discard state.result.instances.records.add($name)
     state.names.taken.add((id + 1) * 4 + 1073741825)
-    resumeReplay(&state, &source, $asked)
+    discard state.work.add(.Replay(own monomorphReplay { requests = asked }))
     id
 }
 
-fn resumeTakeVariant(&state monomorphizer, &source firProgram, old u64) u64 {
+fn resumeTakeVariant(&state monomorphizer, old u64) u64 {
     const made = state.names.map.variants.at(old)
     if made != 0 return made - 1
     const name = cStringAt(&state.names.program.instances.variants, old)
@@ -367,11 +401,11 @@ fn resumeTakeVariant(&state monomorphizer, &source firProgram, old u64) u64 {
     discard state.copiedEnums.add(state.names.program.copiedEnums.at(old))
     discard state.result.instances.variants.add($name)
     state.names.taken.add((id + 1) * 4 + 1073741826)
-    resumeReplay(&state, &source, $asked)
+    discard state.work.add(.Replay(own monomorphReplay { requests = asked }))
     id
 }
 
-fn resumeTakeContract(&state monomorphizer, &source firProgram, old u64) u64 {
+fn resumeTakeContract(&state monomorphizer, old u64) u64 {
     const made = state.names.map.contracts.at(old)
     if made != 0 return made - 1
     const name = cStringAt(&state.names.program.instances.contracts, old)
@@ -388,7 +422,7 @@ fn resumeTakeContract(&state monomorphizer, &source firProgram, old u64) u64 {
     discard state.result.contracts.add($declaration)
     discard state.result.instances.contracts.add($name)
     state.names.taken.add((id + 1) * 4 + 1073741827)
-    resumeReplay(&state, &source, $asked)
+    discard state.work.add(.Replay(own monomorphReplay { requests = asked }))
     id
 }
 

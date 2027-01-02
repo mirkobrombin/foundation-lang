@@ -64,7 +64,8 @@ fn monomorphExpressionValue(
     &concreteType semanticType,
     defaultReceiverPresent bool,
     &defaultReceiver monomorphDefaultReceiver,
-    defaultReceiverLocal Option<u64>
+    defaultReceiverLocal Option<u64>,
+    &fold Option<u64>
 ) firExpressionValue {
     match value {
         Integer(payload): .Integer(payload)
@@ -93,7 +94,7 @@ fn monomorphExpressionValue(
             var callArguments = substituteMonomorphTypes(
                 $typeArguments, &arguments)
             .FunctionValue(firFunctionValueExpression {
-                function = instantiateMonomorphFunction(
+                function = queueMonomorphFunction(
                     &state, &source, function, &callArguments)
                 typeArguments = emptyArena<semanticType>()
             })
@@ -113,7 +114,7 @@ fn monomorphExpressionValue(
                 index += 1
             }
             .Closure(firClosureExpression {
-                function = instantiateMonomorphFunctionSpecialized(
+                function = queueMonomorphSpecialized(
                     &state, &source, function, &arguments, .None, &reads)
                 captures = inputs
             })
@@ -146,10 +147,10 @@ fn monomorphExpressionValue(
             &arguments,
             defaultReceiverPresent,
             &defaultReceiver,
-            defaultReceiverLocal
+            defaultReceiverLocal,
+            &fold
         )
-        ContractValue(payload): monomorphContractExpression(
-            &state, &source, $payload, &arguments)
+        ContractValue(payload): .ContractValue(payload)
         StructValue(payload): {
             const firStructExpression { type fields } = payload
             var sourceType = type
@@ -175,7 +176,7 @@ fn monomorphExpressionValue(
             } = payload
             var noArguments = emptyArena<semanticType>()
             .BlockingCall(firBlockingCallExpression {
-                function = instantiateMonomorphFunction(
+                function = queueMonomorphFunction(
                     &state, &source, function, &noArguments)
                 arguments = callArguments
                 argumentStorages = argumentStorages
@@ -194,7 +195,7 @@ fn monomorphExpressionValue(
             } = payload
             var noArguments = emptyArena<semanticType>()
             .CallbackCall(firCallbackCallExpression {
-                function = instantiateMonomorphFunction(
+                function = queueMonomorphFunction(
                     &state, &source, function, &noArguments)
                 arguments = callArguments
                 argumentStorages = argumentStorages
@@ -254,7 +255,8 @@ fn monomorphCallExpression(
     &arguments arena<semanticType>,
     defaultReceiverPresent bool,
     &defaultReceiver monomorphDefaultReceiver,
-    defaultReceiverLocal Option<u64>
+    defaultReceiverLocal Option<u64>,
+    &fold Option<u64>
 ) firExpressionValue {
     const firCallExpression {
         kind
@@ -284,13 +286,10 @@ fn monomorphCallExpression(
     if monomorphCallKindFunction(kind) {
         var callArguments = substituteMonomorphTypes(
             $typeArguments, &arguments)
-        const target = instantiateMonomorphFunction(
+        const target = queueMonomorphFunction(
             &state, &source, function, &callArguments)
         if operands.len() == 0 && !containingFunction.taskFunction {
-            match firCallBoolean(&state.result, target) {
-                Some(known): { return .Boolean(firBooleanExpression { value = known }) }
-                None: {}
-            }
+            fold = .Some(target)
         }
         return .Call(firCallExpression {
             kind = .Function
@@ -603,7 +602,7 @@ fn rewriteMonomorphStaticContractCall(
     discard previousReceiver
     callArguments.restore(0, receiver)
     const concreteFunction = if contractDefault {
-        instantiateMonomorphDefaultFunction(
+        queueMonomorphDefaultFunction(
             &state,
             &source,
             targetFunction,
@@ -614,7 +613,7 @@ fn rewriteMonomorphStaticContractCall(
     } else {
         discard defaultConcrete
         discard defaultContract
-        instantiateMonomorphFunction(
+        queueMonomorphFunction(
             &state, &source, targetFunction, &targetTypeArguments)
     }
     firCallExpression {
@@ -631,80 +630,57 @@ fn rewriteMonomorphStaticContractCall(
     }
 }
 
-fn monomorphContractExpression(
+fn advanceMonomorphContract(
     &state monomorphizer,
     &source firProgram,
-    $payload firContractExpression,
-    &arguments arena<semanticType>
-) firExpressionValue {
-    const firContractExpression {
-        value
-        concreteType
-        contractType
-        methodTargets
-    } = payload
-    var concrete = concreteType
-    var contractValueType = contractType
-    var sourceConcrete = substituteSemanticType(&concrete, &arguments)
-    var sourceContract = substituteSemanticType(&contractValueType, &arguments)
-    var targets = newArena<firContractMethodTarget>()
-    var pendingTargets = methodTargets
-    var index u64 = 0
-    while index < pendingTargets.len() {
-        const target = match pendingTargets.take(index) {
-            None: panic("contract method target slot is empty")
-            Some(found): found
-        }
-        const firContractMethodTarget {
-            function
-            typeArguments
-            contractDefault
-            defaultContract
-            delegatePath
-        } = target
-        var methodArguments = substituteMonomorphTypes(
-            $typeArguments, &arguments)
-        var sourceDefault = defaultContract
-        var substitutedDefault = substituteSemanticType(
-            &sourceDefault, &arguments)
-        discard targets.add(firContractMethodTarget {
-            function = instantiateMonomorphFunction(
-                &state, &source, function, &methodArguments)
-            typeArguments = emptyArena<semanticType>()
-            contractDefault = contractDefault
-            defaultContract = if contractDefault {
-                instantiateMonomorphType(
-                    &state, &source, &substitutedDefault)
-            } else {
-                invalidSemanticType()
-            }
-            delegatePath = delegatePath
-        })
-        index += 1
+    &body monomorphBody,
+    depth u64
+) void {
+    const index = body.index - 1
+    const held = body.function.expressions.take(index) else { panic("FIR expression slot is empty") }
+    var expression = held
+    const previous = replace expression.value with .Boolean(firBooleanExpression { value = false })
+    var payload = match previous {
+        ContractValue(found): found
+        _: panic("FIR contract expression is missing")
     }
-    .ContractValue(firContractExpression {
-        value = value
-        concreteType = instantiateMonomorphType(
-            &state, &source, &sourceConcrete)
-        contractType = instantiateMonomorphType(
-            &state, &source, &sourceContract)
-        methodTargets = targets
-    })
+    while body.methodIndex < payload.methodTargets.len() {
+        const method = body.methodIndex
+        const held = payload.methodTargets.take(method) else { panic("contract method target slot is empty") }
+        var target = held
+        if !body.methodStarted {
+            var arguments = substituteMonomorphTypes(
+                replace target.typeArguments with emptyArena<semanticType>(), &body.arguments)
+            target.function = queueMonomorphFunction(&state, &source, target.function, &arguments)
+            body.methodStarted = true
+            if state.work.len() > depth {
+                payload.methodTargets.restore(method, $target)
+                break
+            }
+        }
+        target.defaultContract = if target.contractDefault {
+            var substituted = substituteSemanticType(&target.defaultContract, &body.arguments)
+            instantiateMonomorphType(&state, &source, &substituted)
+        } else { invalidSemanticType() }
+        payload.methodTargets.restore(method, $target)
+        body.methodIndex += 1
+        body.methodStarted = false
+    }
+    if body.methodIndex == payload.methodTargets.len() {
+        var concrete = substituteSemanticType(&payload.concreteType, &body.arguments)
+        var contractType = substituteSemanticType(&payload.contractType, &body.arguments)
+        payload.concreteType = instantiateMonomorphType(&state, &source, &concrete)
+        payload.contractType = instantiateMonomorphType(&state, &source, &contractType)
+        body.contractPending = false
+        body.methodIndex = 0
+    }
+    expression.value = .ContractValue(payload)
+    body.function.expressions.restore(index, $expression)
 }
 
-fn monomorphFunctionExpressions(
-    &state monomorphizer,
-    &source firProgram,
-    &function firFunction,
-    &arguments arena<semanticType>,
-    &unwrappedReads flagTable,
-    defaultReceiverPresent bool,
-    &defaultReceiver monomorphDefaultReceiver,
-    defaultReceiverLocal Option<u64>
-) void {
+fn monomorphContractOperands(&function firFunction) flagTable {
     const count = function.expressions.len()
     var contractOperands = newFlagTable()
-    var textSum = false
     var index u64 = 0
     while index < count {
         discard contractOperands.add(false)
@@ -722,67 +698,89 @@ fn monomorphFunctionExpressions(
         }
         index += 1
     }
-    index = 0
-    while index < count {
-        const expressionRoot = monomorphExpressionRootLocal(&function, index)
-        const implicitRead = monomorphExpressionImplicitRead(&function, index)
-        const expression = match function.expressions.take(index) {
-            None: panic("FIR expression slot is empty")
-            Some(found): found
-        }
-        const firExpression { value type span } = expression
-        var sourceType = type
-        var substituted = substituteSemanticType(&sourceType, &arguments)
-        if defaultReceiverPresent && monomorphOptionalIDEqual(
-            expressionRoot, defaultReceiverLocal) {
-            substituted = specializeMonomorphReceiverType(
-                &substituted, &defaultReceiver)
-        }
-        var concreteType = invalidSemanticType()
-        var unwrapped = false
-        match implicitRead {
-            None: {}
-            Some(operand): {
-                if !firBoolAt(&contractOperands, index) &&
-                    substituted.kind == .View &&
-                    substituted.declaration != 2 &&
-                    substituted.arguments.len() == 1 {
-                    var target = match substituted.arguments.take(0) {
-                        None: panic("implicit read target is missing")
-                        Some(found): found
-                    }
-                    var candidate = instantiateMonomorphType(
-                        &state, &source, &target)
-                    if monomorphParameterTypeCopy(&state, &source, &candidate) {
-                        concreteType = candidate
-                        monomorphReplaceReadWithLocal(&function, operand)
-                        unwrapped = true
-                    } else {
-                        substituted.arguments.restore(0, $target)
-                    }
+    contractOperands
+}
+
+fn monomorphContractPending(&value firExpressionValue) bool {
+    match value { ContractValue(_): true _: false }
+}
+
+fn monomorphFunctionExpression(
+    &state monomorphizer,
+    &source firProgram,
+    &body monomorphBody
+) void {
+    const index = body.index
+    const expressionRoot = monomorphExpressionRootLocal(&body.function, index)
+    const implicitRead = monomorphExpressionImplicitRead(&body.function, index)
+    const expression = match body.function.expressions.take(index) {
+        None: panic("FIR expression slot is empty")
+        Some(found): found
+    }
+    const firExpression { value type span } = expression
+    var sourceType = type
+    var substituted = substituteSemanticType(&sourceType, &body.arguments)
+    if body.receiverPresent && monomorphOptionalIDEqual(
+        expressionRoot, body.receiverLocal) {
+        substituted = specializeMonomorphReceiverType(
+            &substituted, &body.receiver)
+    }
+    var concreteType = invalidSemanticType()
+    var unwrapped = false
+    match implicitRead {
+        None: {}
+        Some(operand): {
+            if !firBoolAt(&body.contractOperands, index) &&
+                substituted.kind == .View &&
+                substituted.declaration != 2 &&
+                substituted.arguments.len() == 1 {
+                var target = match substituted.arguments.take(0) {
+                    None: panic("implicit read target is missing")
+                    Some(found): found
+                }
+                var candidate = instantiateMonomorphType(
+                    &state, &source, &target)
+                if monomorphParameterTypeCopy(&state, &source, &candidate) {
+                    concreteType = candidate
+                    monomorphReplaceReadWithLocal(&body.function, operand)
+                    unwrapped = true
+                } else {
+                    substituted.arguments.restore(0, $target)
                 }
             }
         }
-        if !unwrapped {
-            concreteType = instantiateMonomorphType(
-                &state, &source, &substituted)
-        }
-        const lowered = monomorphExpressionValue(
-            &state, &source, &function, $value, span, &arguments,
-            &unwrappedReads, &concreteType, defaultReceiverPresent, &defaultReceiver,
-            defaultReceiverLocal)
-        if !textSum && concreteType.kind == .StringValue {
-            textSum = firTextSum(lowered)
-        }
-        function.expressions.restore(index, $own firExpression {
-            value = lowered
-            type = concreteType
-            span = span
-        })
-        index += 1
     }
-    // Exported source keeps the expressions of its author.
-    if textSum && !state.preserveSourceTypes { firFoldText(&function) }
+    if !unwrapped {
+        concreteType = instantiateMonomorphType(
+            &state, &source, &substituted)
+    }
+    var fold Option<u64> = .None
+    const receiverPresent = body.receiverPresent
+    const receiverLocal = body.receiverLocal
+    var arguments = replace body.arguments with emptyArena<semanticType>()
+    var unwrappedReads = replace body.unwrappedReads with newFlagTable()
+    var receiver = replace body.receiver with monomorphDefaultReceiver {
+        concrete = invalidSemanticType()
+        contractType = invalidSemanticType()
+    }
+    var lowered = monomorphExpressionValue(
+        &state, &source, &body.function, $value, span, &arguments,
+        &unwrappedReads, &concreteType, receiverPresent, &receiver,
+        receiverLocal, &fold)
+    body.arguments = arguments
+    body.unwrappedReads = unwrappedReads
+    body.receiver = receiver
+    body.contractPending = monomorphContractPending(&lowered)
+    if !body.textSum && concreteType.kind == .StringValue {
+        body.textSum = firTextSum(lowered)
+    }
+    body.function.expressions.restore(index, $own firExpression {
+        value = lowered
+        type = concreteType
+        span = span
+    })
+    body.fold = fold
+    body.index += 1
 }
 
 fn monomorphFunctionStatements(
@@ -839,93 +837,59 @@ fn monomorphFunctionStatements(
     }
 }
 
-fn monomorphFunctionWorkflow(
+fn advanceMonomorphWorkflow(
     &state monomorphizer,
     &source firProgram,
-    &function firFunction,
-    &arguments arena<semanticType>
+    &body monomorphBody,
+    depth u64
 ) void {
-    const selected = replace function.workflow with .None
-    match selected {
-        None: {}
-        Some(workflow): {
-            const firWorkflowFunction {
-                kind
-                inputType
-                successType
-                errorType
-                failureType
-                failureDetailsType
-                steps
-            } = workflow
-            var sourceInput = inputType
-            var sourceSuccess = successType
-            var sourceError = errorType
-            var sourceFailure = failureType
-            var sourceDetails = failureDetailsType
-            var input = substituteSemanticType(&sourceInput, &arguments)
-            var success = substituteSemanticType(&sourceSuccess, &arguments)
-            var error = substituteSemanticType(&sourceError, &arguments)
-            var failure = substituteSemanticType(&sourceFailure, &arguments)
-            var details = substituteSemanticType(&sourceDetails, &arguments)
-            var concreteSteps = newArena<firWorkflowStep>()
-            var pendingSteps = steps
-            var index u64 = 0
-            while index < pendingSteps.len() {
-                const step = match pendingSteps.take(index) {
-                    None: panic("workflow step slot is empty")
-                    Some(found): found
-                }
-                const firWorkflowStep {
-                    name
-                    function as target
-                    typeArguments
-                    attempts
-                    compensation
-                    compensationTypeArguments
-                } = step
-                var stepArguments = substituteMonomorphTypes(
-                    $typeArguments, &arguments)
-                var compensationArguments = substituteMonomorphTypes(
-                    $compensationTypeArguments, &arguments)
-                var concreteCompensation Option<u64> = .None
-                match compensation {
-                    None: {}
-                    Some(value): {
-                        concreteCompensation = .Some(instantiateMonomorphFunction(
-                                &state, &source, value, &compensationArguments))
-                    }
-                }
-                discard concreteSteps.add(firWorkflowStep {
-                    name = name
-                    function = instantiateMonomorphFunction(
-                        &state, &source, target, &stepArguments)
-                    typeArguments = emptyArena<semanticType>()
-                    attempts = attempts
-                    compensation = concreteCompensation
-                    compensationTypeArguments = emptyArena<semanticType>()
-                })
-                index += 1
-            }
-            var concreteDetails = invalidSemanticType()
-            match kind {
-                Pipeline: {}
-                Saga: {
-                    concreteDetails = instantiateMonomorphType(
-                        &state, &source, &details)
+    const selected = replace body.function.workflow with .None else { return }
+    var workflow = selected
+    while body.stepIndex < workflow.steps.len() {
+        const index = body.stepIndex
+        const held = workflow.steps.take(index) else { panic("workflow step slot is empty") }
+        var step = held
+        if !body.stepStarted {
+            var arguments = substituteMonomorphTypes(
+                replace step.compensationTypeArguments with emptyArena<semanticType>(), &body.arguments)
+            match step.compensation {
+                None: {}
+                Some(function): {
+                    step.compensation = .Some(queueMonomorphFunction(&state, &source, function, &arguments))
                 }
             }
-            function.workflow = .Some(firWorkflowFunction {
-                kind = kind
-                inputType = instantiateMonomorphType(&state, &source, &input)
-                successType = instantiateMonomorphType(&state, &source, &success)
-                errorType = instantiateMonomorphType(&state, &source, &error)
-                failureType = instantiateMonomorphType(&state, &source, &failure)
-                failureDetailsType = concreteDetails
-                steps = concreteSteps
-            })
+            body.stepStarted = true
+            if state.work.len() > depth {
+                workflow.steps.restore(index, $step)
+                body.function.workflow = .Some(workflow)
+                return
+            }
+        }
+        var arguments = substituteMonomorphTypes(
+            replace step.typeArguments with emptyArena<semanticType>(), &body.arguments)
+        step.function = queueMonomorphFunction(&state, &source, step.function, &arguments)
+        workflow.steps.restore(index, $step)
+        body.stepIndex += 1
+        body.stepStarted = false
+        if state.work.len() > depth {
+            body.function.workflow = .Some(workflow)
+            return
         }
     }
+    var input = substituteSemanticType(&workflow.inputType, &body.arguments)
+    var success = substituteSemanticType(&workflow.successType, &body.arguments)
+    var error = substituteSemanticType(&workflow.errorType, &body.arguments)
+    var failure = substituteSemanticType(&workflow.failureType, &body.arguments)
+    var details = substituteSemanticType(&workflow.failureDetailsType, &body.arguments)
+    workflow.failureDetailsType = match workflow.kind {
+        Pipeline: invalidSemanticType()
+        Saga: instantiateMonomorphType(&state, &source, &details)
+    }
+    workflow.inputType = instantiateMonomorphType(&state, &source, &input)
+    workflow.successType = instantiateMonomorphType(&state, &source, &success)
+    workflow.errorType = instantiateMonomorphType(&state, &source, &error)
+    workflow.failureType = instantiateMonomorphType(&state, &source, &failure)
+    body.function.workflow = .Some(workflow)
 }
 
 fn instantiateMonomorphFunction(
@@ -934,12 +898,13 @@ fn instantiateMonomorphFunction(
     function u64,
     &arguments arena<semanticType>
 ) u64 {
-    var reads = newFlagTable()
-    instantiateMonomorphFunctionSpecialized(
-        &state, &source, function, &arguments, .None, &reads)
+    const depth = state.work.len()
+    const made = queueMonomorphFunction(&state, &source, function, &arguments)
+    monomorphWalk(&state, &source, depth)
+    made
 }
 
-fn instantiateMonomorphDefaultFunction(
+fn queueMonomorphDefaultFunction(
     &state monomorphizer,
     &source firProgram,
     function u64,
@@ -948,7 +913,7 @@ fn instantiateMonomorphDefaultFunction(
     $contractTypeValue semanticType
 ) u64 {
     var reads = newFlagTable()
-    instantiateMonomorphFunctionSpecialized(
+    queueMonomorphSpecialized(
         &state,
         &source,
         function,
@@ -970,24 +935,17 @@ fn takeMonomorphBody($function own firFunction) firFunctionCopy {
     firFunctionCopy { original = declaration value = instance }
 }
 
-fn instantiateMonomorphFunctionSpecialized(
+fn queueMonomorphFunction(
     &state monomorphizer,
     &source firProgram,
     function u64,
-    &arguments arena<semanticType>,
-    $defaultReceiver Option<monomorphDefaultReceiver>,
-    &captureReads flagTable
+    &arguments arena<semanticType>
 ) u64 {
-    var outer = monomorphRequests {}
-    state.asked.enter(&outer)
-    const made = makeMonomorphFunction(
-        &state, &source, function, &arguments, $defaultReceiver, &captureReads)
-    discard state.asked.leave(&outer)
-    state.asked.note(0, made)
-    made
+    var reads = newFlagTable()
+    queueMonomorphSpecialized(&state, &source, function, &arguments, .None, &reads)
 }
 
-fn makeMonomorphFunction(
+fn queueMonomorphSpecialized(
     &state monomorphizer,
     &source firProgram,
     function u64,
@@ -1015,6 +973,7 @@ fn makeMonomorphFunction(
     match findSemanticTableSymbol(&state.functions, key) {
         Some(id): {
             state.result.shared.set(id, true)
+            state.asked.note(0, id)
             return id
         }
         None: {}
@@ -1033,11 +992,15 @@ fn makeMonomorphFunction(
         const name = firInstanceFunction(&source, &declaration, &arguments, &receiver, receiverPresent)
         const gone = declaration.omitted
         source.functions.restore(function, $declaration)
-        const found = resumeFunction(&state, &source, name)
+        const depth = state.work.len()
+        const found = resumeFunction(&state, &source, name, key)
         const step = found.step
         if step == .Known || gone {
             if step != .Known { resumeWants(&state, name) }
-            discard addSemanticTableSymbol(&state.functions, key, found.id)
+            if state.work.len() == depth {
+                discard addSemanticTableSymbol(&state.functions, key, found.id)
+                state.asked.note(0, found.id)
+            }
             return found.id
         }
         fresh = step == .Fresh
@@ -1048,6 +1011,34 @@ fn makeMonomorphFunction(
         discard state.result.functions.add(own newFirFunction())
         discard state.result.shared.add(false)
     }
+    discard state.work.add(.Start(own monomorphStart {
+        id = id
+        declaration = function
+        key = key
+        fresh = fresh
+        arguments = copySemanticTypeArena(&arguments)
+        receiver = receiver
+        receiverPresent = receiverPresent
+        captureReads = captureReads.copy()
+    }))
+    state.asked.note(0, id)
+    id
+}
+
+fn startMonomorphBody(
+    &state monomorphizer,
+    &source firProgram,
+    $start own monomorphStart
+) Option<own monomorphBody> {
+    const monomorphStart {
+        id declaration as function key fresh arguments as input receiver as selectedReceiver
+        receiverPresent captureReads as reads
+    } = start
+    var outer = monomorphRequests {}
+    state.asked.enter(&outer)
+    var arguments = input
+    var receiver = selectedReceiver
+    var captureReads = reads
     const selected = match source.functions.take(function) {
         None: panic("source function slot is empty")
         Some(found): found
@@ -1154,21 +1145,101 @@ fn makeMonomorphFunction(
         instance.blocks = newArena<firBlock>()
         instance.requests = replace state.asked.values with newWordTable()
         setArenaValue(&state.result.functions, id, $own instance)
-        return id
+        discard state.asked.leave(&outer)
+        return .None
     }
-    monomorphFunctionExpressions(
-        &state,
-        &source,
-        &instance,
-        &arguments,
-        &unwrappedReads,
-        receiverPresent,
-        &receiver,
-        receiverLocal
-    )
-    monomorphFunctionStatements(&state, &source, &instance, &arguments)
-    monomorphFunctionWorkflow(&state, &source, &instance, &arguments)
-    instance.requests = replace state.asked.values with newWordTable()
-    setArenaValue(&state.result.functions, id, $own instance)
-    id
+    const count = instance.expressions.len()
+    const contractOperands = monomorphContractOperands(&instance)
+    .Some(own monomorphBody {
+        id = id
+        function = instance
+        arguments = arguments
+        receiver = receiver
+        receiverPresent = receiverPresent
+        receiverLocal = receiverLocal
+        unwrappedReads = unwrappedReads
+        contractOperands = contractOperands
+        count = count
+        outer = outer
+    })
+}
+
+/// Keep the caller in place until the body or cached requests above it have finished.
+fn monomorphWalk(&state monomorphizer, &source firProgram, depth u64) void {
+    while state.work.len() > depth {
+        const slot = state.work.len() - 1
+        const work = state.work.take(slot) else { panic("monomorphization work slot is empty") }
+        const next Option<monomorphWork> = match work {
+            Start(start): {
+                match startMonomorphBody(&state, &source, $start) {
+                    None: .None
+                    Some(body): .Some(monomorphWork.Body(body))
+                }
+            }
+            Body(body): {
+                var current = body
+                if advanceMonomorphBody(&state, &source, &current, slot + 1) {
+                    .Some(monomorphWork.Body(current))
+                } else { .None }
+            }
+            Replay(replay): {
+                var current = replay
+                if advanceMonomorphReplay(&state, &source, &current, slot + 1) {
+                    .Some(monomorphWork.Replay(current))
+                } else { .None }
+            }
+        }
+        match next {
+            None: { state.work.truncate(slot) }
+            Some(pending): { state.work.restore(slot, $pending) }
+        }
+    }
+}
+
+fn advanceMonomorphBody(
+    &state monomorphizer,
+    &source firProgram,
+    &body monomorphBody,
+    depth u64
+) bool {
+    while !body.workflowStarted {
+        if body.contractPending {
+            advanceMonomorphContract(&state, &source, &body, depth)
+            if state.work.len() > depth return true
+        }
+        match replace body.fold with .None {
+            None: {}
+            Some(target): {
+                match firCallBoolean(&state.result, target) {
+                    None: {}
+                    Some(known): {
+                        const index = body.index - 1
+                        const held = body.function.expressions.take(index) else {
+                            panic("FIR expression slot is empty")
+                        }
+                        var expression = held
+                        expression.value = .Boolean(firBooleanExpression { value = known })
+                        body.function.expressions.restore(index, $expression)
+                    }
+                }
+            }
+        }
+        if body.index == body.count {
+            // Exported source keeps the expressions of its author.
+            if body.textSum && !state.preserveSourceTypes { firFoldText(&body.function) }
+            var arguments = replace body.arguments with emptyArena<semanticType>()
+            monomorphFunctionStatements(&state, &source, &body.function, &arguments)
+            body.arguments = arguments
+            body.workflowStarted = true
+            break
+        }
+        monomorphFunctionExpression(&state, &source, &body)
+        if state.work.len() > depth return true
+    }
+    advanceMonomorphWorkflow(&state, &source, &body, depth)
+    if state.work.len() > depth return true
+    var instance = replace body.function with newFirFunction()
+    instance.requests = state.asked.leave(&body.outer)
+    setArenaValue(&state.result.functions, body.id, $own instance)
+    false
 }
