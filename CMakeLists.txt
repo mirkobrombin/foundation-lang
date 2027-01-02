@@ -9651,6 +9651,16 @@ if(BUILD_TESTING)
         )
     endforeach()
     add_test(
+        NAME compiler.run.index-sum-traces
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/index-sums.fn
+            -DMODES=wrap,beyond,both,last,empty,emptywrap,below,diffok,diffbeyond,again,store,array,arraywrap
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/index-sum-traces-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    add_test(
         NAME compiler.run.backends-agree.checked-helper
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
