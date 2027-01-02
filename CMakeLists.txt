@@ -9856,7 +9856,44 @@ if(BUILD_TESTING)
                 -DCOMPILER=$<TARGET_FILE:foundationc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/memory.fn
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/memory-traces-test
+                -DLISTED=$<STREQUAL:${CMAKE_SYSTEM_PROCESSOR},x86_64>
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-memory-traces.cmake
+        )
+    endif()
+    # The objects that the compiler writes itself list their calls, those of Clang link frames.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+        add_test(
+            NAME compiler.run.listed-traces-direct
+            COMMAND ${CMAKE_COMMAND}
+                -DDIRECT=ON
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/listed.fn
+                -DMODES=left,right,down,sum,apply,closure,drop,fine,slice,sorted,twice,indirect,ordered,released
+                -DBACKENDS=${agreement_backends}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/listed-traces-direct-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+        )
+        add_test(
+            NAME compiler.run.callback-traces-direct
+            COMMAND ${CMAKE_COMMAND}
+                -DDIRECT=ON
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/listed.fn
+                -DMODES=called
+                -DBACKENDS=c,llvm
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/callback-traces-direct-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+        )
+        add_test(
+            NAME compiler.run.caller-traces-direct
+            COMMAND ${CMAKE_COMMAND}
+                -DDIRECT=ON
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/callers.fn
+                -DMODES=deep,turns,stack,wide,text,drop,closure,callback,local
+                -DBACKENDS=${agreement_backends}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/caller-traces-direct-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
         )
     endif()
     add_test(

@@ -4,6 +4,8 @@ file(MAKE_DIRECTORY "${WORK}")
 unset(ENV{FOUNDATION_TEST_SANITIZER})
 unset(ENV{FOUNDATION_C_RUNTIME_ARCHIVE})
 unset(ENV{FOUNDATION_TEST_RUNTIME_ARCHIVE})
+# Without a named Clang the compiler writes the object itself, with its table of calls.
+unset(ENV{FOUNDATION_CLANG})
 execute_process(
     COMMAND "${COMPILER}" build "${SOURCE}" --backend llvm -o "${WORK}/program"
     RESULT_VARIABLE status
@@ -11,6 +13,10 @@ execute_process(
 )
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "the program does not build:\n${error}")
+endif()
+file(STRINGS "${WORK}/program" table REGEX "fdn[.]calls")
+if(LISTED AND NOT table)
+    message(FATAL_ERROR "the program has no table of its calls")
 endif()
 set(copied_path "std[.]text[.]copyPart" "std[.]text[.]Copy" "main[.]copied" "main[.]main")
 set(sliced_path "std[.]text[.]pieceOf" "std[.]text[.]Slice" "main[.]sliced" "main[.]main")
