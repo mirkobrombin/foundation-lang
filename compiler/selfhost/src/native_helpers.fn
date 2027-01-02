@@ -1,0 +1,241 @@
+package foundation.compiler
+
+import std.bytes
+
+extern c fn buildProcessors() u64 as foundation_build_processors
+extern c fn startBuildHelpers(
+    count u64,
+    jobs u64,
+    first u64
+) u64 as foundation_build_helpers_start
+extern c fn addBuildJob(job u64) void as foundation_build_job_add
+extern c fn finishBuildJob() void as foundation_build_job_done
+extern c fn nextBuildJob() u64 as foundation_build_job_next
+extern c fn finishBuildHelper(data *const u8, length u64) void as foundation_build_helper_finish
+extern c fn waitForBuildHelpers() void as foundation_build_helpers_wait
+extern c fn buildHelperAnswer(
+    number u64,
+    &length u64
+) *const u8 as foundation_build_helper_answer
+extern c fn releaseBuildHelpers() void as foundation_build_helpers_release
+
+/// How many functions of a program make a copy of the build worth its start.
+fn nativeHelperShare() u64 { 128 }
+
+/// How much a build already knew before its copies start, so that a copy sends the rest.
+struct nativeHelperStart {
+    looks u64
+    glances u64
+    passed u64
+}
+
+/// Lower the functions of a program in several copies of this build when no earlier one left any.
+/// Their code comes back as plans, and the build then joins them in the order that it has alone.
+/// A function that no copy made stays for the build itself.
+fn nativeShareFunctions(&machine nativeMachine, &program firProgram, input String) void {
+    const selected = replace machine.cache with .None
+    const found = selected else { return }
+    const known = found.plans.entries.len()
+    machine.cache = .Some(found)
+    if known != 0 || machine.library return
+    const functions = program.functions.len()
+    var count = buildProcessors()
+    if count > functions / nativeHelperShare() { count = functions / nativeHelperShare() }
+    if count > 12 { count = 12 }
+    if count < 2 return
+    const start = nativeHelperStart {
+        looks = machine.looks.len()
+        glances = program.glances.len()
+        passed = machine.passed.len()
+    }
+    const number = startBuildHelpers(count, functions, program.main)
+    if number == 0 return
+    if number <= count {
+        nativeHelp(&machine, &program, input)
+        nativeSendHelp(&machine, &program, start)
+        return
+    }
+    waitForBuildHelpers()
+    var i u64 = 0
+    while i < count {
+        i += 1
+        nativeTakeHelp(&machine, &program, i)
+    }
+    releaseBuildHelpers()
+}
+
+/// Lower functions that the copies reach, one after the other, until none is left.
+fn nativeHelp(&machine nativeMachine, &program firProgram, input String) void {
+    var helpers = newWordTable()
+    var nextDrop u64 = 0
+    var nextTable u64 = 0
+    var nextCall u64 = 0
+    var job = nextBuildJob()
+    while job != 0 {
+        nativeHelpWith(&machine, &program, job - 1, input)
+        if program.missed || machine.stream.failed return
+        // What a value needs at its end calls functions as well.
+        if !nativeResolveTables(&machine, &program, &nextTable) ||
+            !nativeResolveDrops(&machine, &program, &helpers, &nextDrop) { machine.failed = false }
+        while nextCall < machine.sites.direct.len() {
+            const site = machine.sites.direct.take(nextCall) else { return }
+            if !site.callable { addBuildJob(site.function) }
+            machine.sites.direct.restore(nextCall, site)
+            nextCall += 1
+        }
+        finishBuildJob()
+        job = nextBuildJob()
+    }
+}
+
+fn nativeHelpWith(
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    input String
+) void {
+    const selected = program.functions.take(id) else { return }
+    var function = selected
+    if function.hasBody && !nativeNeedsBridge(&machine, &program, &function) {
+        const entry = id == program.main
+        if !entry && irUnfolds(&machine, &program, &function, id) {
+            const firFunctionCopy { original value } = copyFirFunction($function)
+            function = original
+            machine.twin = .Some(value)
+        }
+        if !entry { machine.compiled = id + 1 }
+        discard machine.looks.add(id * 4294967296 + resumeComplete())
+        var target = nativeCallTarget {}
+        const made = nativeDefineTarget(&machine, &program, &function, &target, id, input)
+        machine.compiled = 0
+        machine.twin = .None
+        if !made {
+            machine.failed = false
+            machine.planned = .None
+        }
+    }
+    program.functions.restore(id, $function)
+}
+
+/// Send what this copy made and what it learned about bodies, and end it.
+fn nativeSendHelp(
+    &machine nativeMachine,
+    &program firProgram,
+    start nativeHelperStart
+) void {
+    var writer = nativeUnitWriter { data = newByteTable() layout = nativeUnitLayout { size = 0 } }
+    irStartJudging(&machine)
+    var judged = newWordTable()
+    var i u64 = 0
+    while i < machine.judged.len() {
+        const verdict = machine.judged.at(i)
+        if verdict != 0 && (verdict & 16) == 0 { discard judged.add(i * 64 + verdict) }
+        i += 1
+    }
+    var complete = !program.missed && writer.numbers(&judged)
+    complete = complete && nativeSendRest(&writer, &machine.looks, start.looks)
+    complete = complete && nativeSendRest(&writer, &program.glances, start.glances)
+    complete = complete && nativeSendRest(&writer, &machine.passed, start.passed)
+    match replace machine.cache with .None {
+        None: { complete = false }
+        Some(found): {
+            var cache = found
+            i = 0
+            while complete && i < cache.plans.entries.len() {
+                match cache.plans.entries.take(i) {
+                    None: { complete = false }
+                    Some(entry): {
+                        var plan = entry
+                        // Plans of earlier builds come unused, and the build has them.
+                        if plan.used { complete = nativeWritePlan(&writer, &plan) }
+                        cache.plans.entries.restore(i, $plan)
+                    }
+                }
+                i += 1
+            }
+        }
+    }
+    if !complete { writer.data.clear() }
+    // SAFETY: The table holds as many bytes as it says until the process ends.
+    unsafe { finishBuildHelper(pointerCast<*const u8>(writer.data.data), writer.data.length) }
+}
+
+fn nativeSendRest(&writer nativeUnitWriter, &values wordTable, start u64) bool {
+    const count = values.len() - start
+    var rest = newWordTable()
+    rest.append(&values, start, count)
+    writer.numbers(&rest)
+}
+
+/// Keep what one copy sent. An answer that is not whole changes nothing.
+fn nativeTakeHelp(&machine nativeMachine, &program firProgram, number u64) void {
+    const sent = nativeHelpOf(number) else { return }
+    const length = sent.Len() else { return }
+    if length == 0 return
+    var reader = nativeUnitReader { limit = length }
+    const answers = reader.numbers(sent) else { return }
+    var judged = answers
+    const looks = reader.numbers(sent) else { return }
+    const glances = reader.numbers(sent) else { return }
+    const passed = reader.numbers(sent) else { return }
+    var plans = newArena<nativePlan>()
+    while reader.cursor < length {
+        const plan = nativeReadPlan(&reader, sent) else { return }
+        discard plans.add($plan)
+    }
+    if machine.recalled.len() == 0 {
+        machine.recalled = zeroWords(program.functions.len() * irInlineDepth())
+    }
+    var i u64 = 0
+    while i < judged.len() {
+        const verdict = judged.at(i)
+        machine.recalled.set(verdict / 64, verdict & 63)
+        i += 1
+    }
+    nativeTakeRest(&machine.looks, $looks)
+    nativeTakeRest(&program.glances, $glances)
+    nativeTakeRest(&machine.passed, $passed)
+    match replace machine.cache with .None {
+        None: {}
+        Some(found): {
+            var cache = found
+            i = 0
+            while i < plans.len() {
+                match plans.take(i) {
+                    None: {}
+                    Some(plan): {
+                        const place = cache.plans.entries.len()
+                        // Two functions may have one key, and then one code.
+                        match insertSemanticSymbol(&cache.plans.lookup, plan.key, place) {
+                            Some(known): { discard known }
+                            None: { discard cache.plans.entries.add($plan) }
+                        }
+                    }
+                }
+                i += 1
+            }
+            cache.plans.changed = true
+            machine.cache = .Some(cache)
+        }
+    }
+}
+
+fn nativeTakeRest(&values wordTable, $more wordTable) void {
+    var rest = more
+    const count = rest.len()
+    values.append(&rest, 0, count)
+}
+
+fn nativeHelpOf(number u64) Option<own bytes.Bytes> {
+    var length u64 = 0
+    // SAFETY: The answer lies there with that length until the helpers are released.
+    unsafe {
+        const data = buildHelperAnswer(number, &length)
+        if isNull(data) return .None
+        const copy = bytes.CopyFromRaw(data, length) else error {
+            discard error
+            return .None
+        }
+        return .Some(copy)
+    }
+}

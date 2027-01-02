@@ -54,8 +54,6 @@ fn nativeProgramEntry(
         if !firStringSlice(&type) return false
         machine.entryParameters = 1
     }
-    nativeVariantLayouts(&machine, &program)
-    if !nativeContractLayouts(&machine, &program) return false
     const id = program.main
     var target = nativeCallTarget {}
     var unit = irEntryUnit(id, machine.entryParameters != 0, &tests, teardown,
@@ -104,10 +102,14 @@ fn nativeObject(
     tick = compilerTimingStamp(tick != 0)
     nativeOpenPlans(&machine, &program, &exports, input)
     irRecallVerdicts(&machine, &program)
-    if library {
-        nativeVariantLayouts(&machine, &program)
-        if !nativeContractLayouts(&machine, &program) return .None
-    } else {
+    compilerReportTime(tick, "  plans")
+    tick = compilerTimingStamp(tick != 0)
+    nativeVariantLayouts(&machine, &program)
+    if !nativeContractLayouts(&machine, &program) return .None
+    nativeShareFunctions(&machine, &program, input)
+    compilerReportTime(tick, "  helpers")
+    tick = compilerTimingStamp(tick != 0)
+    if !library {
         const id = program.main
         const body = program.functions.take(id) else { return .None }
         var function = body

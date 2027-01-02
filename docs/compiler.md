@@ -136,6 +136,8 @@ and referenced signatures and layouts match. Inserting lines above an unchanged
 function can reuse its code. Forge updates line numbers in panic traces and
 rebinds references before linking. The first build with this cache format starts
 cold and leaves older entries untouched.
+On Linux, the first build of a large program lowers its functions on up to 12 processors. The
+program is the same as from a single one.
 Unrepresentable fragments are compiled normally. A damaged entry is ignored;
 the checksum detects accidental damage, not malicious replacements. Use a
 private cache directory writable only by trusted build processes. Set

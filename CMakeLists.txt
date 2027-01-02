@@ -655,6 +655,7 @@ add_library(foundation_selfhost_llvm_target OBJECT
 add_library(foundation_shell_cache OBJECT compiler/src/shell_cache.c)
 target_include_directories(foundation_shell_cache PRIVATE runtime/include)
 add_library(foundation_shell_host OBJECT
+    compiler/src/build_helpers.c
     compiler/src/companion_process.c
     compiler/src/native_state.c
     compiler/src/object_file.c
@@ -3666,6 +3667,15 @@ if(BUILD_TESTING)
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-object.cmake
             )
         endforeach()
+        add_test(
+            NAME compiler.emit.native-helpers
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DCC=${CMAKE_C_COMPILER}
+                -DRUNTIME=$<TARGET_FILE:foundation_runtime>
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-helpers-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-helpers.cmake
+        )
         if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             add_test(
                 NAME compiler.emit.native-bitcode
