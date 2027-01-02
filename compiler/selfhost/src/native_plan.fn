@@ -15,6 +15,9 @@ struct nativePlans {
     entries own arena<nativePlan> = newArena<nativePlan>()
     changed bool = false
     used u64 = 0
+    // The first entries come from the large file, which takes this many bytes.
+    settled u64 = 0
+    size u64 = 0
 }
 
 struct nativePlan {
@@ -26,6 +29,9 @@ struct nativePlan {
 }
 
 fn nativePlansName() String { "plans" }
+
+/// What later builds added. An edit writes this small file and leaves the large one alone.
+fn nativeNewPlansName() String { "plans-new" }
 
 /// The plans of a large program take more than one unit may.
 fn nativePlansLimit() u64 { 268435456 }
@@ -299,33 +305,37 @@ fn nativeOpenPlans(
     compilerReportTime(tick, "  plan keys")
     tick = compilerTimingStamp(tick != 0)
     const directory = text.Copy(cache.directory)
-    nativeReadPlans(directory, &cache.plans)
+    cache.plans.size = nativeReadPlans(directory, nativePlansName(), &cache.plans)
+    cache.plans.settled = cache.plans.entries.len()
+    discard nativeReadPlans(directory, nativeNewPlansName(), &cache.plans)
     compilerReportTime(tick, "  plan reading")
     machine.cache = .Some(cache)
 }
 
-fn nativeReadPlans(directory String, &plans nativePlans) void {
-    const data = fs.ReadBytesSync(path.Join(directory, nativePlansName()), nativePlansLimit())
-    else { return }
-    const length = data.Len() else { return }
-    if length <= 64 return
-    const header = data.Slice(0, 64) else { return }
-    const stored = header.Text() else { return }
-    const payload = data.Slice(64, length) else { return }
-    const expected = nativeUnitChecksum(nativePlansName(), payload) else { return }
-    if stored != expected return
+/// Read one file of plans and give its size, or zero when nothing in it counts.
+fn nativeReadPlans(directory String, name String, &plans nativePlans) u64 {
+    const data = fs.ReadBytesSync(path.Join(directory, name), nativePlansLimit())
+    else { return 0 }
+    const length = data.Len() else { return 0 }
+    if length <= 64 return 0
+    const header = data.Slice(0, 64) else { return 0 }
+    const stored = header.Text() else { return 0 }
+    const payload = data.Slice(64, length) else { return 0 }
+    const expected = nativeUnitChecksum(name, payload) else { return 0 }
+    if stored != expected return 0
     var reader = nativeUnitReader { limit = length - 64 }
-    const magic = reader.word(payload) else { return }
-    if magic != nativePlansMagic() return
-    const count = reader.word(payload) else { return }
+    const magic = reader.word(payload) else { return 0 }
+    if magic != nativePlansMagic() return 0
+    const count = reader.word(payload) else { return 0 }
     var i u64 = 0
     while i < count {
-        const plan = nativeReadPlan(&reader, payload) else { return }
+        const plan = nativeReadPlan(&reader, payload) else { return 0 }
         const place = plans.entries.len()
         discard insertSemanticSymbol(&plans.lookup, plan.key, place)
         discard plans.entries.add($plan)
         i += 1
     }
+    length
 }
 
 fn nativeReadPlan(&reader nativeUnitReader, data bytes.Bytes) Option<nativePlan> {
@@ -337,10 +347,23 @@ fn nativeReadPlan(&reader nativeUnitReader, data bytes.Bytes) Option<nativePlan>
 /// Keep what this build used, and what others left there as long as it is not much more.
 fn nativeWritePlans(root fs.RootWriter, &plans nativePlans) void {
     if !plans.changed return
-    var writer = nativeUnitWriter { data = newByteTable() layout = nativeUnitLayout { size = 0 } }
+    var recent = newWordTable()
+    var added u64 = 0
+    var next = plans.entries.len()
+    while next > plans.settled {
+        next -= 1
+        const plan = plans.entries.take(next) else { return }
+        const size = plan.body.Len() else { return }
+        added += size
+        plans.entries.restore(next, $plan)
+        discard recent.add(next)
+    }
+    if added < plans.size / 4 {
+        discard nativeWritePlanFile(root, nativeNewPlansName(), &plans, &recent)
+        return
+    }
     const spare = plans.used / 2 + 64
     var left u64 = 0
-    var count u64 = 0
     var i = plans.entries.len()
     var kept = newWordTable()
     while i != 0 {
@@ -353,30 +376,40 @@ fn nativeWritePlans(root fs.RootWriter, &plans nativePlans) void {
             if left > spare continue
         }
         discard kept.add(i)
-        count += 1
     }
+    if !nativeWritePlanFile(root, nativePlansName(), &plans, &kept) return
+    var none = newWordTable()
+    discard nativeWritePlanFile(root, nativeNewPlansName(), &plans, &none)
+}
+
+/// Write some plans, given from the newest to the oldest, as one file.
+fn nativeWritePlanFile(root fs.RootWriter, name String, &plans nativePlans, &kept wordTable) bool {
+    var writer = nativeUnitWriter { data = newByteTable() layout = nativeUnitLayout { size = 0 } }
     writer.data.word(nativePlansMagic(), 4)
-    writer.data.word(count, 4)
+    writer.data.word(kept.len(), 4)
     // Later entries are the newer ones, and stay so.
     while kept.len() != 0 {
         const at = kept.at(kept.len() - 1)
         kept.truncate(kept.len() - 1)
-        const found = plans.entries.take(at) else { return }
+        const found = plans.entries.take(at) else { return false }
         var plan = found
         const written = nativeWritePlan(&writer, &plan)
         plans.entries.restore(at, $plan)
-        if !written || writer.data.length + 64 > nativePlansLimit() return
+        if !written || writer.data.length + 64 > nativePlansLimit() return false
     }
-    const payload = writer.data.bytes() else { return }
-    const checksum = nativeUnitChecksum(nativePlansName(), payload) else { return }
-    const opened = bytes.NewBuilder(nativePlansLimit()) else { return }
+    const payload = writer.data.bytes() else { return false }
+    const checksum = nativeUnitChecksum(name, payload) else { return false }
+    const opened = bytes.NewBuilder(nativePlansLimit()) else { return false }
     var data = opened
-    data.Write(bytes.FromText(checksum)) else { return }
-    data.Write(payload) else { return }
-    const file = data.Finish() else { return }
-    match root.WriteCacheFile(nativePlansName(), file) {
-        Ok: {}
-        Err(error): { discard error }
+    data.Write(bytes.FromText(checksum)) else { return false }
+    data.Write(payload) else { return false }
+    const file = data.Finish() else { return false }
+    match root.WriteCacheFile(name, file) {
+        Ok: true
+        Err(error): {
+            discard error
+            false
+        }
     }
 }
 
