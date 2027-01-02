@@ -215,10 +215,58 @@ fn irRowsFrom(
 ) bool {
     if fields.len() != 1 return false
     const field = fields.take(0) else { return false }
+    if row.size == 32 && row.width == 8 {
+        match nativeOperand(&function, field.value) {
+            Array(item): {
+                var literal = item
+                if !literal.repeated && literal.elements.len() == row.lanes {
+                    return irRowsOfNumbers(&b, &machine, &program, &function, row, &literal, first)
+                }
+            }
+            _: {}
+        }
+    }
     const slot = b.claim(row.count * row.size)
     if !irConstruct(&b, &machine, &program, &function, field.value, slot) return false
     if b.open { irCopyRows(&b, row, .Memory(slot), .Register(first)) }
     true
+}
+
+/// Join numbers in registers. A load of all of them from memory would wait until each one is there.
+fn irRowsOfNumbers(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    row irRow,
+    &literal firArrayExpression,
+    first u64
+) bool {
+    var lanes = irValues {}
+    while lanes.len() < row.lanes {
+        const id = cU64At(&literal.elements, lanes.len())
+        const found = irWord(&b, &machine, &program, &function, id) else { return false }
+        const value = if row.real { irMaterializeReal(&b, found) } else { irMaterialize(&b, found) }
+        discard lanes.add(b.hold(value))
+    }
+    if !b.open return true
+    var i u64 = 0
+    while i < row.count {
+        const low = irPairLanes(&b, lanes.at(i * 4), lanes.at(i * 4 + 1))
+        const high = irPairLanes(&b, lanes.at(i * 4 + 2), lanes.at(i * 4 + 3))
+        // VINSERTF128
+        const whole = irVector(&b, 0x18, low, high, 257)
+        b.move(first + i, whole)
+        i += 1
+    }
+    true
+}
+
+/// Two numbers beside one another: VUNPCKLPD or VPINSRQ.
+fn irPairLanes(&b irBuilder, low irValue, high irValue) irValue {
+    if b.unit.isReal(low.register) return irVector(&b, 0x14, low, high, 0)
+    const lane = irWordLane(&b, low)
+    irVector(&b, 0x22, lane, high, 257)
 }
 
 /// An instruction on two groups of lanes, by its opcode behind 0x0f in the older form.
