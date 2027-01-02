@@ -1,9 +1,9 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.7.11',
-  date: '2026-12-31',
-  description: 'The compiler keeps the objects of C files between builds, so programs that use C files build faster from the second time.',
+  version: '1.8.0',
+  date: '2027-01-02',
+  description: 'Programs built with Forge run with fewer instructions, and an edit builds again only the functions it touches. New: an interface toolkit, and TOML, YAML, CSV and command lines in the standard library.',
 };
 export const runtimePost = {
   path: '/foundation-1-7-9/',
@@ -159,6 +159,7 @@ export const latestSdkRelease = {
 
 export const sdkReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.7.11', url: repository + '/releases/tag/v1.7.11', date: '2026-12-31', description: 'The compiler keeps the objects of C files between builds, so programs that use C files build faster from the second time.' },
   { title: 'Foundation SDK 1.7.10', url: repository + '/releases/tag/v1.7.10', date: '2026-12-31', description: 'Packages can be downloaded on Windows, where the tool did not find Git. On Linux and macOS nothing changes.' },
   { title: 'Foundation SDK 1.7.9', url: repository + '/releases/tag/v1.7.9', date: '2026-12-31', description: 'Windows and macOS builds with Forge or C are much shorter, and two errors that could give a wrong result are fixed.' },
   { title: 'Foundation SDK 1.7.8', url: repository + '/releases/tag/v1.7.8', date: '2026-12-30', description: 'Forge, the backend that builds programs quickly, now works on Windows. JSON and SHA-256 are faster on ARM64, and large lists grow faster on Linux.' },
