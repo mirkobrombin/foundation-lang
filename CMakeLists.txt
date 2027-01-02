@@ -3676,15 +3676,18 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-helpers-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-helpers.cmake
         )
-        add_test(
-            NAME compiler.emit.resume-bodies
-            COMMAND ${CMAKE_COMMAND}
-                -DCOMPILER=$<TARGET_FILE:foundationc>
-                -DCC=${CMAKE_C_COMPILER}
-                -DRUNTIME=$<TARGET_FILE:foundation_runtime>
-                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/resume-bodies-test
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-resume-bodies.cmake
-        )
+        # A build goes on from the one before only on x86-64.
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+            add_test(
+                NAME compiler.emit.resume-bodies
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DCC=${CMAKE_C_COMPILER}
+                    -DRUNTIME=$<TARGET_FILE:foundation_runtime>
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/resume-bodies-test
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-resume-bodies.cmake
+            )
+        endif()
         if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             add_test(
                 NAME compiler.emit.native-bitcode
