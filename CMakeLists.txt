@@ -9757,8 +9757,10 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-guarded-inline.cmake
     )
     foreach(backend IN ITEMS c llvm forge)
+        # Forge has no Intel macOS.
         if(backend STREQUAL "forge" AND
-           NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+           (NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$" OR
+            APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64"))
             continue()
         endif()
         set(release_readelf "")
