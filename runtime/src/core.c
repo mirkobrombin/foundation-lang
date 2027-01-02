@@ -1270,9 +1270,32 @@ FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
     __builtin_trap();
 }
 #else
+#if defined(FDN_STACK_WATCHED) && defined(__GLIBC__)
+/* Defined with the stack watch below; a panic writes what stdout holds before its message. */
+static void fdn_stack_save_text(void);
+#endif
 FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
     const fdn_frame *frame;
     fdn_frame_walk walk;
+#if defined(FDN_STACK_WATCHED) && defined(__GLIBC__)
+    {
+        /* A closed pipe raises SIGPIPE, which would end the program by a signal instead of with
+           its exit code, so the save runs while SIGPIPE is ignored, and the disposition goes back
+           before the message is written. The bytes are cleared one by one so that the compiler
+           emits no library call. */
+        struct sigaction action;
+        struct sigaction previous;
+        volatile unsigned char *bytes = (volatile unsigned char *)&action;
+        for (size_t index = 0; index < sizeof action; ++index) {
+            bytes[index] = 0;
+        }
+        action.sa_handler = SIG_IGN;
+        if (sigaction(SIGPIPE, &action, &previous) == 0) {
+            fdn_stack_save_text();
+            (void)sigaction(SIGPIPE, &previous, NULL);
+        }
+    }
+#endif
     fputs("foundation panic: ", stderr);
     if (message.data == NULL) {
         fputs("panic", stderr);

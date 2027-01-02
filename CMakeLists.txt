@@ -2220,6 +2220,8 @@ if(BUILD_TESTING)
     target_link_libraries(foundation_runtime_blocking_test PRIVATE foundation_runtime)
     add_executable(foundation_runtime_stack_test runtime/tests/stack_test.c)
     target_link_libraries(foundation_runtime_stack_test PRIVATE foundation_runtime)
+    add_executable(foundation_runtime_panic_output_test runtime/tests/panic_output_test.c)
+    target_link_libraries(foundation_runtime_panic_output_test PRIVATE foundation_runtime)
 
     # These tests use assert for both checks and calls that exercise the runtime.
     if(MSVC)
@@ -2235,6 +2237,7 @@ if(BUILD_TESTING)
         foundation_runtime_channel_test
         foundation_runtime_blocking_test
         foundation_runtime_stack_test
+        foundation_runtime_panic_output_test
     )
         target_compile_options(${runtime_assert_test} PRIVATE ${foundation_assert_option})
     endforeach()
@@ -2733,6 +2736,7 @@ if(BUILD_TESTING)
     add_test(NAME runtime.channel COMMAND foundation_runtime_channel_test)
     add_test(NAME runtime.blocking COMMAND foundation_runtime_blocking_test)
     add_test(NAME runtime.stack COMMAND foundation_runtime_stack_test)
+    add_test(NAME runtime.panic-output COMMAND foundation_runtime_panic_output_test)
     add_test(NAME runtime.pool COMMAND foundation_runtime_pool_test)
     add_test(NAME runtime.reactor COMMAND foundation_runtime_reactor_test)
     add_test(NAME runtime.resiliency COMMAND foundation_runtime_resiliency_test)
@@ -9901,6 +9905,17 @@ if(BUILD_TESTING)
                     -DKEEPS_TEXT=${stack_text}
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-stack-used-up.cmake
             )
+            if(stack_text)
+                add_test(
+                    NAME compiler.run.panic-keeps-output-${backend}
+                    COMMAND ${CMAKE_COMMAND}
+                        -DCOMPILER=$<TARGET_FILE:foundationc>
+                        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/panic/output/printed-lines.fn
+                        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/panic-keeps-output-${backend}-test
+                        -DBACKEND=${backend}
+                        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-panic-keeps-output.cmake
+                )
+            endif()
         endif()
     endforeach()
     foreach(backend IN ITEMS c llvm)
