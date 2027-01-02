@@ -150,6 +150,10 @@ add_library(foundation_runtime STATIC
     runtime/src/plugin_sandbox.c
 )
 target_include_directories(foundation_runtime PUBLIC runtime/include)
+# A program takes only the functions and the data of the runtime that it reaches.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_options(foundation_runtime PRIVATE -ffunction-sections -fdata-sections)
+endif()
 target_link_libraries(foundation_runtime PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
     target_link_libraries(foundation_runtime PUBLIC util)
@@ -2214,6 +2218,8 @@ if(BUILD_TESTING)
     target_link_libraries(foundation_runtime_channel_test PRIVATE foundation_runtime)
     add_executable(foundation_runtime_blocking_test runtime/tests/blocking_test.c)
     target_link_libraries(foundation_runtime_blocking_test PRIVATE foundation_runtime)
+    add_executable(foundation_runtime_stack_test runtime/tests/stack_test.c)
+    target_link_libraries(foundation_runtime_stack_test PRIVATE foundation_runtime)
 
     # These tests use assert for both checks and calls that exercise the runtime.
     if(MSVC)
@@ -2228,6 +2234,7 @@ if(BUILD_TESTING)
         foundation_runtime_cancellation_test
         foundation_runtime_channel_test
         foundation_runtime_blocking_test
+        foundation_runtime_stack_test
     )
         target_compile_options(${runtime_assert_test} PRIVATE ${foundation_assert_option})
     endforeach()
@@ -2446,6 +2453,7 @@ if(BUILD_TESTING)
                 foundation_runtime_cancellation_test
                 foundation_runtime_channel_test
                 foundation_runtime_blocking_test
+                foundation_runtime_stack_test
                 foundation_runtime_pool_test
                 foundation_runtime_reactor_test
                 foundation_runtime_resiliency_test
@@ -2724,6 +2732,7 @@ if(BUILD_TESTING)
     add_test(NAME runtime.cancellation COMMAND foundation_runtime_cancellation_test)
     add_test(NAME runtime.channel COMMAND foundation_runtime_channel_test)
     add_test(NAME runtime.blocking COMMAND foundation_runtime_blocking_test)
+    add_test(NAME runtime.stack COMMAND foundation_runtime_stack_test)
     add_test(NAME runtime.pool COMMAND foundation_runtime_pool_test)
     add_test(NAME runtime.reactor COMMAND foundation_runtime_reactor_test)
     add_test(NAME runtime.resiliency COMMAND foundation_runtime_resiliency_test)
@@ -3709,6 +3718,7 @@ if(BUILD_TESTING)
                     -DCOMPILER=$<TARGET_FILE:foundationc>
                     -DCC=${CMAKE_C_COMPILER}
                     -DDIRECT=${native_runtime_direct}
+                    -DREACHED=$<PLATFORM_ID:Linux>
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/hello.fn
                     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-runtime-test
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-runtime.cmake
@@ -9866,6 +9876,22 @@ if(BUILD_TESTING)
                 -DSUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-release-build.cmake
         )
+        if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$")
+            set(stack_text OFF)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                set(stack_text ON)
+            endif()
+            add_test(
+                NAME compiler.run.stack-used-up-${backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DDIRECTORY=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/stack
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/stack-used-up-${backend}-test
+                    -DBACKEND=${backend}
+                    -DKEEPS_TEXT=${stack_text}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-stack-used-up.cmake
+            )
+        endif()
     endforeach()
     foreach(backend IN ITEMS c llvm)
         add_test(

@@ -8,7 +8,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
    CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     set(native_runtime_folder "${CMAKE_SYSTEM_PROCESSOR}-linux-gnu")
     set(native_runtime_compiler "${CMAKE_C_COMPILER}")
-    set(native_runtime_options -fstack-clash-protection)
+    # A program takes only the functions and the data that it reaches.
+    set(native_runtime_options -fstack-clash-protection -ffunction-sections -fdata-sections)
     set(native_runtime_archive "${CMAKE_AR}" rcsD)
 elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|arm64)$" AND
        CMAKE_C_COMPILER_ID MATCHES "Clang")

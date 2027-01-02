@@ -335,11 +335,19 @@ fn linkNeedCopy(&link nativeLink, &plan linkPlan, id u64) void {
     }
 }
 
+/// Whether the section that defines a global is not in the file.
+fn linkDropped(&link nativeLink, id u64) bool {
+    const object = linkGlobal(&link, id, 4) * linkObjectFields()
+    const section = linkHalf(linkGlobal(&link, id, 5) + 6)
+    if section >= link.objects.at(object + 2) return false
+    link.sections.at((link.objects.at(object + 1) + section) * linkSectionFields() + 2) == 0
+}
+
 /// Whether the dynamic symbol table defines a global: copied variables and
 /// what a library could call or replace.
 fn linkExported(&link nativeLink, id u64) bool {
     if linkGlobal(&link, id, 11) != 0 return true
-    if linkGlobal(&link, id, 3) < 2 return false
+    if linkGlobal(&link, id, 3) < 2 || linkDropped(&link, id) return false
     const visibility = linkGlobal(&link, id, 6)
     if visibility == 1 || visibility == 2 return false
     const name = linkGlobal(&link, id, 0)
@@ -491,9 +499,15 @@ fn linkPlainFrames(start u64, end u64) bool {
 
 /// Give every section of one kind its address, and return the end of them.
 fn linkPlaceKind(&link nativeLink, kind u64, start u64) u64 {
+    const last = link.sections.len()
+    linkPlaceRange(&link, kind, 0, last, start)
+}
+
+/// The same for the sections between two places in their table.
+fn linkPlaceRange(&link nativeLink, kind u64, first u64, last u64, start u64) u64 {
     var at = start
-    var i u64 = 0
-    while i < link.sections.len() {
+    var i = first
+    while i < last {
         if link.sections.at(i + 2) == kind {
             at = linkAlign(at, link.sections.at(i + 3))
             link.sections.set(i + 6, at)
@@ -559,17 +573,26 @@ fn linkPlanPlaces(&link nativeLink, &plan linkPlan) void {
     linkSetPlace(&plan, .Relocations, at, relocations)
     at += linkPlaceSize(&plan, .Relocations)
 
-    const code = linkAlign(at, linkPage())
+    // Every program starts in the stubs, the entry and the runtime, so they share their pages.
+    at = linkAlign(at, linkPage())
+    linkSetPlace(&plan, .Stubs, at, stubs)
+    const code = linkAlign(at + stubs, linkEntrySize())
     at = code + linkEntrySize()
     var kind u64 = 1
-    while kind <= 5 {
+    while kind < 5 {
         at = linkPlaceKind(&link, kind, at)
         kind += 1
     }
+    const members = link.archived * linkObjectFields()
+    const count = link.sections.len()
+    const runtime = if members < link.objects.len() {
+        link.objects.at(members + 1) * linkSectionFields()
+    } else {
+        count
+    }
+    at = linkPlaceRange(&link, kind, runtime, count, at)
+    at = linkPlaceRange(&link, kind, 0, runtime, at)
     linkSetPlace(&plan, .Text, code, at - code)
-    at = linkAlign(at, 16)
-    linkSetPlace(&plan, .Stubs, at, stubs)
-    at += stubs
 
     at = linkPlaceOne(&link, &plan, .ReadOnly, 6, linkAlign(at, linkPage()))
     at = linkAlign(at, 4)

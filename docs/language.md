@@ -1114,6 +1114,13 @@ thread-local source frame chain. Panic output lists every active Foundation fram
 function, closure, file, line, and column even when the C output is optimized. Runtime FFI adapters
 can add an explicit `[native]` boundary frame.
 
+A program that uses up a stack ends the same way on Linux and macOS, with `foundation panic: stack is
+used up`, status 1, and no frames. On Linux with glibc, text that `print` had not written yet reaches
+standard output before that. This covers the main thread, pool workers, and the threads of blocking
+calls. A handler for `SIGSEGV` that a library or a sanitizer installs before `main`, or the program
+later, takes its place. Every other invalid access ends the program with the signal, and a library
+that another program loads installs nothing.
+
 ## Target bindings, conditionals, and empty tests
 
 Foundation Language 1 has two binding declarations. `const` creates an immutable binding and `var` creates

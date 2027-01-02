@@ -1,0 +1,20 @@
+import foundation.worker
+
+fn down(n u64) u64 {
+    if n == 0 return 0
+    down(n - 1) + 1
+}
+
+task deep() void {
+    print("in the pool")
+    if down(100000000) == 7 { print("seven") }
+}
+
+fn main() i32 {
+    print("start")
+    const pool = worker.NewPool(2)
+    pool.Start(spawn deep())
+    pool.Shutdown()
+    print("end")
+    0
+}

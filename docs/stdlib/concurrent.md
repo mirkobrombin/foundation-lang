@@ -129,7 +129,10 @@ transfer check.
 
 The runtime owns a fixed worker pool for native operations that may block an operating-system
 thread. Submitting work parks only the calling Foundation task. Completed jobs enter a thread-safe
-queue and wake the originating executor; channel deadlines remain active while it waits.
+queue and wake the originating executor; channel deadlines remain active while it waits. Native
+code of a program or a package always runs on a worker. A read of standard input with `std.io` runs
+on the thread of the executor when every task there waits for it and no deadline runs, because that
+thread could only sleep meanwhile.
 
 Structured cancellation does not free a frame still used by foreign code. A non-cancellable call
 finishes first, then the resumed task observes its cancellation flag. Adapters for cancellable APIs
@@ -148,7 +151,9 @@ task read(handle u64) String {
 
 `@blocking` is compiler-owned and has no parentheses. It applies only to a bodyless C ABI import.
 The call must be a standalone binding or `discard` inside a task. ABI-safe arguments and the result
-remain in the task frame while one generated callback runs on the bounded worker pool.
+remain in the task frame while one generated callback runs on the bounded worker pool, or on the
+thread of the executor when nothing else could go on there. The foreign function must not depend on
+which thread calls it.
 
 ## Native callback reactor
 

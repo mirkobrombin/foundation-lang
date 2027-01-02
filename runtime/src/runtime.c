@@ -234,6 +234,18 @@ int32_t foundation_runtime_io_write_stderr_bytes(uint64_t handle) {
     return fdn_write_standard(1, data, length);
 }
 
+/* Whether a signal ended the read, which then goes on. The read may be on the thread that gets the
+   signals of the process. */
+static bool fdn_stdin_interrupted(void) {
+#if defined(_WIN32)
+    return false;
+#else
+    if (ferror(stdin) == 0 || errno != EINTR) return false;
+    clearerr(stdin);
+    return true;
+#endif
+}
+
 int32_t foundation_runtime_io_read_stdin_line(fdn_string *result, bool *eof) {
     char *data = NULL;
     size_t length = 0;
@@ -250,7 +262,10 @@ int32_t foundation_runtime_io_read_stdin_line(fdn_string *result, bool *eof) {
 #else
     flockfile(stdin);
 #endif
-    while ((value = fgetc(stdin)) != EOF && value != '\n') {
+    for (;;) {
+        value = fgetc(stdin);
+        if (value == EOF && fdn_stdin_interrupted()) continue;
+        if (value == EOF || value == '\n') break;
         if (length == 1048576) {
             fdn_dealloc(data);
 #if defined(_WIN32)
@@ -389,6 +404,7 @@ int32_t foundation_runtime_io_read_stdin_text(uint64_t limit, fdn_string *result
             capacity = next_capacity;
         }
         count = fread(data + length, 1, capacity - length, stdin);
+        const bool interrupted = count != capacity - length && fdn_stdin_interrupted();
         length += count;
         if ((uint64_t)length > limit) {
             fdn_dealloc(data);
@@ -399,7 +415,7 @@ int32_t foundation_runtime_io_read_stdin_text(uint64_t limit, fdn_string *result
 #endif
             return 4;
         }
-        if (count == 0) {
+        if (count == 0 && !interrupted) {
             break;
         }
     }

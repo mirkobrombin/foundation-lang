@@ -82,6 +82,10 @@ void foundation_runtime_pool_release(uint64_t handle);
 uint64_t foundation_runtime_pool_live_count(void);
 bool fdn_blocking_poll(fdn_blocking_job **job, void *context,
                        fdn_blocking_work_fn work);
+/* For work of the runtime itself that goes on after a signal and never enters the program. The
+   thread that waits does it when it could only sleep meanwhile. */
+bool fdn_blocking_poll_own(fdn_blocking_job **job, void *context,
+                           fdn_blocking_work_fn work);
 size_t fdn_blocking_live_jobs(void);
 bool fdn_reactor_poll(fdn_reactor_operation **operation, void *context,
                       fdn_reactor_start_fn start, fdn_reactor_cancel_fn cancel,

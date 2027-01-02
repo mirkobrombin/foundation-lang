@@ -556,7 +556,7 @@ fn cEmitMainWrapper(
     } else {
         cWrite(&builder, "void")
     }
-    cWrite(&builder, ") {\n")
+    cWrite(&builder, ") {\n    fdn_stack_watch();\n")
     if acceptsArguments {
         const parameter = cU64At(&function.parameters, 0)
         var parameterType = cLocalTypeAt(&function, parameter)
@@ -601,7 +601,7 @@ fn cEmitTestMainWrapper(
     &program firProgram
 ) void {
     const testFunction = program.main
-    cWrite(&builder, "\nint main(void) {\n")
+    cWrite(&builder, "\nint main(void) {\n    fdn_stack_watch();\n")
     cWrite(&builder, "    " + cFunctionName(&program, testFunction) + "();\n")
     cEmitLocalTeardown(&builder, &program)
     cWrite(&builder, "#if defined(FOUNDATION_VERIFY_ALLOCATIONS)\n")

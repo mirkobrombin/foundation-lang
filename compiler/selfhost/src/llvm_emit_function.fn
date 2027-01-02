@@ -1367,6 +1367,7 @@ fn llvmEmitMainWrapper(
     const parameters = if acceptsArguments { "i32 %argc, ptr %argv" } else { "" }
     llvmWrite(&builder, "define i32 @main(" + parameters + ")" + attachment + " {\n")
     llvmBlock(&builder, &state, "entry")
+    llvmWatchStack(&builder, &module, &state)
     var call = "call i32 @" + llvmFunctionName(&program, mainFunction) + "("
     if acceptsArguments {
         const parameter = cU64At(&function.parameters, 0)
@@ -1420,6 +1421,7 @@ fn llvmEmitTestMainWrapper(
     const mainFunction = program.main
     var state = newLlvmFunctionEmission(mainFunction, 0)
     llvmBlock(&builder, &state, "entry")
+    llvmWatchStack(&builder, &module, &state)
     llvmInstruction(&builder, &state, "call void @" +
         llvmFunctionName(&program, mainFunction) + "()")
     llvmEmitLocalTeardown(&program, &builder, &module, &state)
@@ -1441,6 +1443,7 @@ fn llvmEmitTestSuiteMain(
     llvmWrite(&builder, "define i32 @main(i32 %argc, ptr %argv) {\n")
     var state = newLlvmFunctionEmission(cU64At(&entries, 0), 0)
     llvmBlock(&builder, &state, "entry")
+    llvmWatchStack(&builder, &module, &state)
     const selected = llvmNextBlock(&state, "test.selected")
     const unknown = llvmNextBlock(&state, "test.unknown")
     const done = llvmNextBlock(&state, "test.done")
@@ -1485,6 +1488,15 @@ fn llvmEmitTestSuiteMain(
     llvmInstruction(&builder, &state, "ret i32 0")
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+}
+
+fn llvmWatchStack(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission
+) void {
+    llvmRequireExternal(&module, "fdn_stack_watch", "void @fdn_stack_watch()")
+    llvmInstruction(&builder, &state, "call void @fdn_stack_watch()")
 }
 
 fn llvmEmitLocalTeardown(

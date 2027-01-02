@@ -108,7 +108,8 @@ ARM64, which is still experimental. Forge writes objects directly from FIR: ELF 
 Windows and Mach-O for macOS. It uses the host C toolchain for the runtime and explicit foreign
 inputs, not for translating Foundation functions. On Linux for x86-64 a built-in linker joins
 ordinary programs with the runtime and the C library. Other inputs, ARM64 and the other systems use
-the linker of the C toolchain.
+the linker of the C toolchain. On Linux either one leaves out the functions and the data of the
+runtime that the program does not reach.
 On macOS Forge does not support shared Foundation packages or `@section`.
 A function whose locals need a gigabyte of stack or more is rejected with the
 line that reaches the limit. The original `--backend native` spelling

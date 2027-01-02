@@ -34,6 +34,15 @@ foreach(backend IN ITEMS forge c)
     if(backend STREQUAL "forge" AND DIRECT AND NOT calls STREQUAL "")
         message(FATAL_ERROR "Forge called the C compiler for a plain program:\n${calls}")
     endif()
+    # A program that only prints needs no function of the C library that the runtime has for others.
+    if(REACHED)
+        foreach(name IN ITEMS symlinkat getaddrinfo)
+            file(STRINGS "${WORK}/${backend}" found REGEX "${name}")
+            if(found)
+                message(FATAL_ERROR "${backend} kept code that nothing reaches: ${name}")
+            endif()
+        endforeach()
+    endif()
 endforeach()
 
 # A library takes the runtime from the SDK too, and runs with the program that links it.
