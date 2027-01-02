@@ -49,7 +49,7 @@ foreach(path IN ITEMS
         "bin/foundationc-selfhost${EXECUTABLE_SUFFIX}"
         "bin/foundation-ls${EXECUTABLE_SUFFIX}"
         "bin/foundation-mcp${EXECUTABLE_SUFFIX}"
-        "share/foundation/bootstrap/foundationc.c"
+        "share/foundation/bootstrap/foundationc.c.tar.xz"
         "share/foundation/debugger/foundation_gdb.py"
         "share/foundation/debugger/foundation_lldb.py"
         "share/foundation/mcp/reference.txt"

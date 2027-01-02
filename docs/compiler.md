@@ -51,8 +51,8 @@ from the source tree. CI and the release workflow build every change from the pr
 SDK and fail when the compiler source uses something that release cannot compile.
 
 For an offline bootstrap without a compiler binary, pass
-`-DFOUNDATION_BOOTSTRAP_SOURCE=/path/to/share/foundation/bootstrap/foundationc.c`.
-Use the C source from a verified SDK for the build host. CMake compiles it into a seed executable.
+`-DFOUNDATION_BOOTSTRAP_SOURCE=/path/to/share/foundation/bootstrap/foundationc.c.tar.xz`.
+Use the C source from a verified SDK for the build host. CMake unpacks it and compiles it into a seed executable.
 The seed emits stage1 from the checkout so changes to the C emitter take effect before the
 stage2 and stage3 comparison.
 

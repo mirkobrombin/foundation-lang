@@ -586,6 +586,11 @@ if(FOUNDATION_BOOTSTRAP_SOURCE)
     if(NOT EXISTS "${FOUNDATION_BOOTSTRAP_SOURCE}" OR IS_DIRECTORY "${FOUNDATION_BOOTSTRAP_SOURCE}")
         message(FATAL_ERROR "Cannot read bootstrap source: ${FOUNDATION_BOOTSTRAP_SOURCE}")
     endif()
+    if(FOUNDATION_BOOTSTRAP_SOURCE MATCHES "\\.tar\\.xz$")
+        set(unpacked "${CMAKE_CURRENT_BINARY_DIR}/bootstrap-source")
+        file(ARCHIVE_EXTRACT INPUT "${FOUNDATION_BOOTSTRAP_SOURCE}" DESTINATION "${unpacked}")
+        set(FOUNDATION_BOOTSTRAP_SOURCE "${unpacked}/foundationc.c")
+    endif()
     set(FOUNDATION_SELFHOST_SEED $<TARGET_FILE:foundationc_seed>)
     set(FOUNDATION_SELFHOST_SEED_DEPENDENCY foundationc_seed)
     message(STATUS "Self-hosted compiler seed source: ${FOUNDATION_BOOTSTRAP_SOURCE}")
@@ -728,6 +733,7 @@ if(FOUNDATION_COMPILER_BACKEND STREQUAL "forge")
             $<TARGET_FILE:foundationc_selfhost_stage1> emit-native
             "${FOUNDATION_SELFHOST_PROJECT}"
             -o "${FOUNDATION_SELFHOST_OBJECT}"
+            --release
         DEPENDS foundationc_selfhost_stage1 "${FOUNDATION_SELFHOST_STAGE2}"
         VERBATIM
     )
@@ -804,6 +810,7 @@ if(FOUNDATION_COMPILER_BACKEND STREQUAL "forge")
             $<TARGET_FILE:foundationc> emit-native
             "${FOUNDATION_SELFHOST_PROJECT}"
             -o "${forge_next}"
+            --release
         COMMAND ${CMAKE_COMMAND} -E compare_files "${FOUNDATION_SELFHOST_OBJECT}" "${forge_next}"
         COMMAND ${CMAKE_COMMAND} -E touch "${forge_stamp}"
         DEPENDS foundationc "${FOUNDATION_SELFHOST_OBJECT}"
@@ -921,10 +928,23 @@ endfunction()
 foundation_compiler_tool(mcp compiler/src/mcp_transport.c)
 target_link_libraries(foundation-mcp PRIVATE foundation_shell_cache)
 foundation_compiler_tool(ls)
-set_target_properties(foundation-ls PROPERTIES LINKER_LANGUAGE CXX)
-target_link_libraries(foundation-ls PRIVATE
-    foundation_selfhost_llvm_target foundation_shell_host foundation_shell_cache
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The server opens the library of LLVM that the compiler has, instead of holding another one.
+    target_sources(foundation-ls PRIVATE compiler/src/llvm_loader.c)
+    target_include_directories(foundation-ls PRIVATE compiler/include)
+    target_link_libraries(foundation-ls PRIVATE
+        foundation_shell_host foundation_shell_cache ${CMAKE_DL_LIBS})
+    add_dependencies(foundation-ls foundation_llvm)
+    # The names of local symbols serve no one who installs these.
+    foreach(installed IN ITEMS foundationc foundation_llvm foundation-ls foundation-mcp)
+        target_link_options(${installed} PRIVATE $<$<CONFIG:Release>:-s>)
+    endforeach()
+else()
+    set_target_properties(foundation-ls PROPERTIES LINKER_LANGUAGE CXX)
+    target_link_libraries(foundation-ls PRIVATE
+        foundation_selfhost_llvm_target foundation_shell_host foundation_shell_cache
         ${FOUNDATION_LLVM_LIBRARIES})
+endif()
 if(MSVC)
     target_link_options(foundation-ls PRIVATE /STACK:16777216)
     target_link_options(foundation-mcp PRIVATE /STACK:16777216)
@@ -1014,8 +1034,16 @@ if(FOUNDATION_BUILD_FNSH_COMPACT)
     target_link_libraries(fnsh-sh-compact PRIVATE foundation_runtime m)
     install(TARGETS fnsh-sh-compact RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
-install(FILES "${FOUNDATION_SELFHOST_STAGE2}" DESTINATION share/foundation/bootstrap
-        RENAME foundationc.c)
+# The C of the compiler is long and repeats itself, so the SDK has it packed.
+install(CODE "
+    set(place \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/share/foundation/bootstrap\")
+    file(MAKE_DIRECTORY \"\${place}\")
+    configure_file([[${FOUNDATION_SELFHOST_STAGE2}]] \"\${place}/foundationc.c\" COPYONLY)
+    execute_process(
+        COMMAND \"\${CMAKE_COMMAND}\" -E tar cJf foundationc.c.tar.xz foundationc.c
+        WORKING_DIRECTORY \"\${place}\" COMMAND_ERROR_IS_FATAL ANY)
+    file(REMOVE \"\${place}/foundationc.c\")
+")
 install(TARGETS foundation-ls foundation-mcp RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(PROGRAMS $<TARGET_FILE:foundationc>
         DESTINATION ${CMAKE_INSTALL_BINDIR}
