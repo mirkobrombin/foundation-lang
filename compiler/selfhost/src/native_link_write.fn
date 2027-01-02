@@ -859,12 +859,20 @@ fn linkLibraryDirectory() Option<String> {
 /// Link objects and the runtime archive into an executable, and list the
 /// files that decided its contents. Return false when the C compiler has to
 /// link instead.
-fn linkNativeProgram(&objects arena<String>, archive String, outputPath String, describe bool, &used arena<String>) bool {
+fn linkNativeProgram(
+    &held byteTable,
+    &objects arena<String>,
+    archive String,
+    outputPath String,
+    describe bool,
+    &used arena<String>
+) bool {
     const directory = linkLibraryDirectory() else { return false }
     var link = nativeLink {}
     link.table = zeroWords(linkBuckets())
     const main = linkLiteralGlobal(&link, "main")
     const start = linkLiteralGlobal(&link, "__libc_start_main")
+    if held.length != 0 { linkReadSections(&link, held.address(), held.length) }
     var i u64 = 0
     while i < objects.len() && !link.failed {
         const object = cStringAt(&objects, i)

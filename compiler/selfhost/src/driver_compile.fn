@@ -741,6 +741,7 @@ fn emitCompilerProgram(
             program.describe = target.describe
             program.release = target.release
             program.sharesRuntime = target.sharedRuntime
+            program.holdsObject = sameTarget(target.platform, .Linux)
             const object = path.Join(directory, name + compilerObjectExtensionFor(target.platform))
             const written = if tests.len() != 0 {
                 writeNativeTestObject(&program, &tests, input, object, options.incrementalCache)
@@ -749,6 +750,7 @@ fn emitCompilerProgram(
                     options.incrementalCache, .LinkInput, .None)
             }
             if !written return .None
+            options.object = replace program.object with newByteTable()
             return .Some(object)
         }
         Llvm: true

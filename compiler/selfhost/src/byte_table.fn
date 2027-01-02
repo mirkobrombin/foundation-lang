@@ -116,6 +116,12 @@ struct byteTable {
     fn clear(&self) void { self.length = 0 }
 
     /// A copy of the bytes as they lie in memory.
+    /// Where the bytes lie until the table changes.
+    fn address(&self) u64 {
+        // SAFETY: The address is a number here, and its readers keep to the length.
+        unsafe { return u64.From(pointerAddress(self.data)) }
+    }
+
     fn bytes(&self) Option<own bytes.Bytes> {
         // SAFETY: Every byte below the length is initialized.
         unsafe {

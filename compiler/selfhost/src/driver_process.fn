@@ -48,6 +48,8 @@ struct compilerNativeOptions {
     codegenMemoryMiB u64 = 0
     record buildRecord = buildRecord { started = 0 valid = false }
     companion companionBuild = companionBuild { objects = newArena<String>() }
+    // An object that no file holds yet.
+    object byteTable = newByteTable()
 }
 
 /// Whether the output keeps what debuggers read. A release leaves it out unless asked.
@@ -637,7 +639,7 @@ fn linkGeneratedProgram(
     &options compilerNativeOptions
 ) bool {
     var objects = newArena<String>()
-    discard objects.add(text.Copy(generated))
+    if options.object.length == 0 { discard objects.add(text.Copy(generated)) }
     var index u64 = 0
     while index < options.companion.objects.len() {
         discard objects.add(cStringAt(&options.companion.objects, index))
@@ -645,8 +647,9 @@ fn linkGeneratedProgram(
     }
     const archive = path.Normalize(runtime)
     var used = newArena<String>()
+    const describe = compilerKeepsDebug(&options)
     if !path.IsAbsolute(archive) || !linkNativeProgram(
-        &objects, archive, outputPath, compilerKeepsDebug(&options), &used) return false
+        &options.object, &objects, archive, outputPath, describe, &used) return false
     options.record.linked = true
     options.record.file(archive)
     index = 0
@@ -688,6 +691,15 @@ fn compileGeneratedProgram(
     const compiled = companionFinish(compiler, sdkRoot, directory, flags, outputPath, &options)
     if compiled != 0 return compiled
     if direct && linkGeneratedProgram(generated, outputPath, runtimeArchive, &options) return 0
+    // Any other linker reads the object from a file.
+    if options.object.length != 0 {
+        var held = replace options.object with newByteTable()
+        const object = held.bytes() else { return 1 }
+        if !nativePublishObject(generated, object, .LinkInput) {
+            compilerProcessFailure("cannot write " + generated)
+            return 1
+        }
+    }
     const recording = options.record.valid
     var command = match openCompilerProcess(compiler) {
         None: {
