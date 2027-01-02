@@ -1,0 +1,86 @@
+// Vectors of numbers that each come from a place of their own.
+import std.simd
+
+extern c fn scaled(value f64, exponent i32) f64 as ldexp
+
+// A number that only the running program knows.
+fn number(value f64) f64 {
+    scaled(value, 0)
+}
+
+fn prices(&table [16]f64, first usize, step usize) Vector<f64, 4> {
+    Vector<f64, 4>.Of(
+        table[first], table[first + step], table[first + step * 2], table[first + step * 3]
+    )
+}
+
+fn counts(&table [16]i64, first usize, step usize) Vector<i64, 4> {
+    Vector<i64, 4>.Of(
+        table[first], table[first + step], table[first + step * 2], table[first + step * 3]
+    )
+}
+
+// More numbers than registers hold, some of them known and some from a call.
+fn crowd(&table [16]f64, more f64) f64 {
+    const left = Vector<f64, 8>.Of(
+        table[0], number(table[1]), 0.0, more, table[2] * more, 1.0, number(more), table[3]
+    )
+    const right = Vector<f64, 8>.Of(
+        table[15], table[14], table[13], table[12], table[11], table[10], table[9], more
+    )
+    const lanes = left.Multiply(right).ToArray()
+    var total = 0.0
+    for lane in lanes { total = total * 2.0 + lane }
+    total
+}
+
+// The numbers come in their order, also those that a call changes.
+fn ordered(&seen i64, limit i64) i64 {
+    const numbers = Vector<i64, 4>.Of(note(&seen, 1), note(&seen, 2), -1, last(&seen, limit))
+    const lanes = numbers.ToArray()
+    lanes[0] * 1000 + lanes[1] * 100 + lanes[2] * 10 + lanes[3]
+}
+
+fn note(&seen i64, value i64) i64 {
+    const next = seen * 10 + value
+    seen = next
+    next
+}
+
+fn last(&seen i64, limit i64) i64 {
+    if seen > limit { return 0 }
+    note(&seen, 3)
+}
+
+fn main() i32 {
+    var table [16]f64 = [0.0; 16]
+    var whole [16]i64 = [0; 16]
+    var i usize = 0
+    var value = 0.0
+    var count i64 = -8
+    while i < 16 {
+        table[i] = number(value)
+        whole[i] = count * 4294967297
+        value += 1.0
+        count += 1
+        i += 1
+    }
+    var sum = Vector<f64, 4>.Splat(0.0)
+    var all = Vector<i64, 4>.Splat(0)
+    i = 0
+    while i < 4 {
+        sum = sum.Multiply(Vector<f64, 4>.Splat(2.0)).Add(prices(&table, i, 4))
+        all = all.Add(counts(&whole, i, 3))
+        i += 1
+    }
+    const sums = sum.ToArray()
+    if sums[0] != 11.0 || sums[1] != 71.0 || sums[2] != 131.0 || sums[3] != 191.0 return 1
+    const totals = all.ToArray()
+    if totals[0] != -26 * 4294967297 || totals[1] != -14 * 4294967297 return 2
+    if totals[2] != -2 * 4294967297 || totals[3] != 10 * 4294967297 return 3
+    if crowd(&table, number(3.0)) != 2103.0 return 4
+    var seen i64 = 0
+    if ordered(&seen, 100) != 2313 || seen != 123 return 5
+    if ordered(&seen, 100) != 2462190 return 6
+    0
+}
