@@ -243,7 +243,9 @@ struct Card {
             Own(_): Rgb(0xFFFFFF)
         }
         const radius = self.Tokens.Radius else { look.Radius }
-        const cut = self.Tokens.Cut else { look.Cut * 2 }
+        // The fold stays in the padding, so nothing in the card covers it.
+        const wanted = self.Tokens.Cut else { look.Cut * 2 }
+        const cut = if wanted < self.Tokens.Pad { wanted } else { self.Tokens.Pad }
         Paint {
             Fill = fill
             Ink = ink
