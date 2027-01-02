@@ -247,6 +247,21 @@ fn llvmEmitDeallocate(
         word + " " + format.U64(alignment) + ")")
 }
 
+/// Gives the block of a text back. Only a text that has one needs a frame around the runtime.
+fn llvmListedDrop(&module llvmModuleEmission) String {
+    if !module.dropsListed {
+        module.dropsListed = true
+        llvmWrite(&module.functions,
+            "define internal void @fdn.text.drop(ptr %value) noinline nounwind {\n" +
+            "entry:\n  %place = getelementptr inbounds %fdn.string, ptr %value, i32 0, i32 2\n" +
+            "  %state = load i64, ptr %place\n  %owned = icmp eq i64 %state, 1\n" +
+            "  br i1 %owned, label %release, label %clear\nrelease:\n" +
+            "  call void @fdn_text_drop(ptr %value)\n  ret void\nclear:\n" +
+            "  store %fdn.string zeroinitializer, ptr %value\n  ret void\n}\n\n")
+    }
+    "@fdn.text.drop"
+}
+
 fn llvmEmitDropAddress(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -259,8 +274,8 @@ fn llvmEmitDropAddress(
     if valueType.kind == .StringValue {
         llvmRequireExternal(
             &module, "fdn_text_drop", "void @fdn_text_drop(ptr)")
-        llvmInstruction(&builder, &state,
-            "call void @fdn_text_drop(ptr " + address + ")")
+        const drop = if module.listsCalls { llvmListedDrop(&module) } else { "@fdn_text_drop" }
+        llvmInstruction(&builder, &state, "call void " + drop + "(ptr " + address + ")")
         return
     }
     if valueType.kind == .Own {
@@ -1036,13 +1051,26 @@ fn llvmEmitShortBytesOperation(
     const innerName = llvmStringConstantName(&module, callee.name)
     const innerSource = llvmStringConstantName(&module,
         if callee.sourcePath == "" { "" + sourcePath } else { "" + callee.sourcePath })
-    discard llvmEmitFramePush(&builder, &module, &state, outer, outerPackage, outerName,
-        outerSource, plan.callerSpan, false)
-    discard llvmEmitFramePush(&builder, &module, &state, inner, innerPackage, innerName,
-        innerSource, plan.nativeSpan, false)
+    var natives = ""
+    if module.listsCalls {
+        llvmSetLocation(&state, plan.callerSpan)
+        natives = ", !fdn.native !{" + llvmListedNative(callee.packageName, callee.name,
+            if callee.sourcePath == "" { "" + sourcePath } else { "" + callee.sourcePath },
+            plan.nativeSpan) +
+            if plan.decode {
+            ", " + llvmListedNative(packageName, cTraceFunctionName(&function),
+                if function.sourcePath == "" { "" + sourcePath } else { "" + function.sourcePath },
+                plan.callerSpan)
+        } else { "" } + "}"
+    } else {
+        discard llvmEmitFramePush(&builder, &module, &state, outer, outerPackage, outerName,
+            outerSource, plan.callerSpan, false)
+        discard llvmEmitFramePush(&builder, &module, &state, inner, innerPackage, innerName,
+            innerSource, plan.nativeSpan, false)
+    }
     llvmRequireExternal(&module, "fdn_panic_allocation", "void @fdn_panic_allocation(i32)")
     llvmInstruction(&builder, &state,
-        "call void @fdn_panic_allocation(i32 " + status + ") cold noreturn")
+        "call void @fdn_panic_allocation(i32 " + status + ") cold noreturn" + natives)
     llvmInstruction(&builder, &state, "unreachable")
     llvmBlock(&builder, &state, fallback)
 }

@@ -458,7 +458,10 @@ of a checked operation; checked integer arithmetic, shifts, negation, and index 
 and call the runtime only to report a failure, so traces keep the same locations.
 
 On x86-64, Forge links a frame only around calls into C. A call to Foundation code leaves a marker at its
-return address instead, and the runtime reads those markers when a panic walks the stack.
+return address instead, and the runtime reads those markers when a panic walks the stack. The objects
+that LLVM writes for Linux on x86-64 do the same with a table in read-only data, which leads from
+each return address to its place in the source. Link-time optimization, `emit-llvm`, libraries,
+`--incremental-cache` and the other systems keep the linked frames.
 
 Forge drops an index or overflow check when every path to it has proven the outcome: an earlier
 check, the test of a loop, or a literal limit. A loop with at most eight rounds, a literal start and

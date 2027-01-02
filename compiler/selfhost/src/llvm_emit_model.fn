@@ -6,6 +6,8 @@ import std.text
 struct llvmExternalDeclaration {
     name String
     signature String
+    // A call of it never fails, so it needs no frame.
+    leaf bool = false
 }
 
 struct llvmEmittedValue {
@@ -45,6 +47,13 @@ struct llvmModuleEmission {
     shortByteOperations bool = false
     incremental bool = false
     debugMetadata bool = true
+    debugLines bool = false
+    // Whether the calls leave no frames, and the object holds a table of them.
+    listsCalls bool = false
+    // The names that a trace shows for each subprogram.
+    listedFunctions own arena<String> = newArena<String>()
+    failsListed bool = false
+    dropsListed bool = false
     trimWrapperDebug bool = false
     wrapperTrims flagTable = newFlagTable()
     debugNodes own text.Builder = text.NewBuilder()
@@ -545,6 +554,20 @@ fn llvmExternalAttributes(name String) String {
     ""
 }
 
+/// Marks a function that C enters, with a frame of its own. Every call of it links one as well.
+fn llvmLinkedMark(&module llvmModuleEmission) String {
+    if module.listsCalls { " noinline \"fdn-links\"" } else { "" }
+}
+
+/// Notes that no call of a declared function of the runtime can fail.
+fn llvmLeaveUnlinked(&module llvmModuleEmission, name String) void {
+    const index = findSemanticTableSymbol(&module.externalNames, name) else { return }
+    const taken = module.externals.take(index) else { return }
+    var selected = taken
+    selected.leaf = true
+    module.externals.restore(index, $selected)
+}
+
 fn llvmEmitExternalDeclarations(
     &builder text.Builder,
     &module llvmModuleEmission
@@ -557,8 +580,10 @@ fn llvmEmitExternalDeclarations(
             None: panic("LLVM external declaration slot is empty")
             Some(found): found
         }
+        const links = module.listsCalls && !selected.leaf &&
+            !text.StartsWith(selected.name, "llvm.") && selected.name != "fdn_text_equal"
         llvmWrite(&builder, "declare " + selected.signature +
-            llvmExternalAttributes(selected.name) + "\n")
+            llvmExternalAttributes(selected.name) + if links { " \"fdn-c\"\n" } else { "\n" })
         module.externals.restore(index, $selected)
         index += 1
     }

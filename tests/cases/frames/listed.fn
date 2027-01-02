@@ -1,0 +1,142 @@
+import std.format
+import std.text
+
+extern c fn sort(
+    base *void,
+    count usize,
+    size usize,
+    compare extern c fn(*void, *void) i32
+) void as qsort
+
+struct tools {
+    order extern c fn(*void, usize, usize, extern c fn(*void, *void) i32) void
+}
+
+struct guard {
+    name String
+
+    fn drop(&self) void {
+        if self.name == "bad" { panic("dropped " + self.name) }
+    }
+}
+
+fn check(values [i64], at usize) i64 {
+    values[at]
+}
+
+fn both(values [i64], left bool, at usize) i64 {
+    if left {
+        return check(values, at)
+    }
+    check(values, at)
+}
+
+fn down(values [i64], depth u64) i64 {
+    if depth == 0 { return check(values, len(values)) }
+    down(values, depth - 1)
+}
+
+fn sum(values [i64]) i64 {
+    var total i64 = 0
+    for value in values { total += value }
+    total
+}
+
+fn apply(values [i64], work fn([i64]) i64) i64 {
+    work(values)
+}
+
+fn held(name String) u64 {
+    const kept = guard { name = text.Copy(name) }
+    text.ByteLen(kept.name)
+}
+
+fn slice(value String, from u64, to u64) String {
+    const part = text.Slice(value, from, to) else error { panic("no such part of " + value) }
+    part
+}
+
+/// Fail in a call from C.
+extern c fn compared(left *void, right *void) i32 as listed_compared {
+    discard left
+    discard right
+    const ends [2]i64 = [9223372036854775807, 1]
+    if sum(ends) == 0 { 0 } else { 1 }
+}
+
+fn sorted(first u64) u64 {
+    var words [3]u64 = [first, 2, 1]
+    // SAFETY: The block holds three words.
+    unsafe {
+        sort(pointerCast<*void>(addressOf(words[0])), 3, 8, compared)
+    }
+    words[0]
+}
+
+/// Fail in a call through a pointer of C.
+extern c fn following(value i64) i64 as listed_following { value + 1 }
+
+fn indirect(next extern c fn(i64) i64, value i64) i64 {
+    // SAFETY: The function takes any number.
+    unsafe {
+        return next(value)
+    }
+}
+
+fn ordered(kit tools, first u64) u64 {
+    var words [3]u64 = [first, 2, 1]
+    // SAFETY: The block holds three words.
+    unsafe {
+        const order = kit.order
+        order(pointerCast<*void>(addressOf(words[0])), 3, 8, compared)
+    }
+    words[0]
+}
+
+fn called(name String, far usize) i64 {
+    const kept = guard { name = text.Copy(name) }
+    const callback = cCallback<extern c fn(*void, i64) i64>(fn(value i64) capture($kept, far) {
+        const values [2]i64 = [1, value]
+        if kept.name == "none" { 1 } else { values[far] }
+    })
+    const run = callback.Function
+    // SAFETY: The callback owns its data.
+    unsafe {
+        return run(callback.Data, 5)
+    }
+}
+
+fn twice(values [i64]) i64 {
+    sum(values[0..2]) * 2 + sum(values[1..3])
+}
+
+fn main(args [String]) i32 {
+    const mode = if len(args) > 0 { text.Copy(args[0]) } else { "none" }
+    const values [3]i64 = [1, 2, 9223372036854775807]
+    if mode == "left" { print(format.I64(both(values, true, 3))) }
+    if mode == "right" { print(format.I64(both(values, false, 4))) }
+    if mode == "down" { print(format.I64(down(values, 5))) }
+    if mode == "sum" { print(format.I64(sum(values))) }
+    if mode == "apply" { print(format.I64(apply(values, sum))) }
+    if mode == "closure" {
+        const far usize = 7
+        print(format.I64(apply(values, fn(given [i64]) i64 capture(far) { given[far] })))
+    }
+    if mode == "drop" {
+        const lost = held("bad")
+        print(format.U64(lost))
+    }
+    if mode == "fine" {
+        const lost = held("good")
+        print(format.U64(lost))
+    }
+    if mode == "sorted" { print(format.U64(sorted(3))) }
+    if mode == "twice" { print(format.I64(twice(values))) }
+    if mode == "slice" { print(slice("abc", 1, 9)) }
+    if mode == "indirect" { print(format.I64(indirect(following, values[2]))) }
+    if mode == "ordered" { print(format.U64(ordered(tools { order = sort }, 3))) }
+    if mode == "called" { print(format.I64(called("good", 7))) }
+    if mode == "released" { print(format.I64(called("bad", 1))) }
+    print("done")
+    0
+}

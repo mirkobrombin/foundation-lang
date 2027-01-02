@@ -10,6 +10,15 @@ extern c fn llvmWriteThinModules(
     machine *void
 ) i32 as foundation_llvm_write_thin_modules
 
+extern c fn llvmPrepareCalls(module *void) i32 as foundation_llvm_prepare_calls
+
+extern c fn llvmEmitCalls(
+    machine *void,
+    module *void,
+    path *const u8,
+    message **u8
+) i32 as foundation_llvm_emit_calls
+
 extern c fn llvmInitializeTargets() void as foundation_llvm_initialize_targets
 
 extern c fn llvmMemoryAllocate(size usize) *void as malloc
@@ -464,6 +473,7 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
             // The optimizer never introduces C library calls.
             llvmMarkFunctions(context, module, cString("no-builtins"), 11, cString(""), 0)
         }
+        const listed = llvmPrepareCalls(module) != 0
         if request.optimize {
             const passOptions = llvmCreatePassOptions()
             const passError = llvmRunPasses(module, cString("default<O2>"), machine.handle, passOptions)
@@ -484,7 +494,9 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
         const emitted = if bitcode {
             llvmWriteBitcodeFile(module, output)
         } else {
-            llvmEmitToFile(machine.handle, module, output, 1, emitSlot)
+            if listed { llvmEmitCalls(machine.handle, module, output, emitSlot) } else {
+                llvmEmitToFile(machine.handle, module, output, 1, emitSlot)
+            }
         }
         discard compilerReportLlvmPhase(phase, "LLVM object")
         const emitFailed = emitted != 0

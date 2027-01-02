@@ -100,6 +100,7 @@ fn llvmFramePolicy(
     &program firProgram,
     id u64
 ) firFramePolicy {
+    if module.listsCalls return .Omitted
     const policy = firFunctionFramePolicy(&program, id, !module.freestanding, true)
     const leaves = match policy { OnLeafCalls: true _: false }
     if leaves && (module.externalFrameCalls || module.incremental) return .Eager
@@ -144,7 +145,10 @@ fn llvmEmitFrameEnter(
     &state llvmFunctionEmission,
     sourcePath String
 ) void {
-    const policy = llvmFramePolicy(&module, &program, state.function)
+    // The steps of a task have no lines of their own.
+    const policy = if module.listsCalls { firFramePolicy.Eager } else {
+        llvmFramePolicy(&module, &program, state.function)
+    }
     llvmEnterWithPolicy(
         &builder, &module, policy, &function, &state, sourcePath, 0)
 }
@@ -844,7 +848,10 @@ fn llvmPlacedSuffix() String { ".placed" }
 /// Whether the body of a function writes the line of its caller itself. Only its rare way can
 /// need that line, so a caller that calls it in a loop writes nothing.
 fn llvmPlaced(&module llvmModuleEmission, &program firProgram, id u64) bool {
-    if module.freestanding || module.externalFrameCalls || module.incremental return false
+    if module.freestanding || module.externalFrameCalls || module.incremental ||
+        module.listsCalls {
+        return false
+    }
     while module.placedFunctions.len() <= id { discard module.placedFunctions.add(0) }
     const known = module.placedFunctions.at(id)
     if known != 0 return known == 2
@@ -1126,13 +1133,21 @@ fn llvmEmitFunctionBody(
     if fastSha {
         llvmEmitSha256Wrapper(&module, &program, &function, id)
     }
-    state.omitDebug = !ownerSlot && llvmTrimsWrapperDebug(&module, id)
-    const attachment = llvmDebugBeginFunction(&module, &program, &function, &state, sourcePath)
     const policy = llvmFramePolicy(&module, &program, id)
+    const shape = if module.listsCalls {
+        firFunctionFramePolicy(&program, id, true, true)
+    } else { policy }
+    const quiet = module.listsCalls && match shape { Omitted: true _: false }
+    // The table of calls takes the names of a function from its debug records.
+    state.omitDebug = !ownerSlot && llvmTrimsWrapperDebug(&module, id) &&
+        (quiet || !module.listsCalls)
+    const attachment = llvmDebugBeginFunction(&module, &program, &function, &state, sourcePath)
+    // No trace shows a function that cannot fail itself.
+    if module.listsCalls && !quiet { llvmListFunction(&module, &function, &state, sourcePath) }
     const guarded = !ownerSlot && !module.freestanding &&
-        llvmInlineGuarded(&program, &function, policy)
+        llvmInlineGuarded(&program, &function, shape)
     state.rareGuard = guarded
-    if guarded { state.rareCallee = llvmRareCallee(&program, policy) }
+    if guarded { state.rareCallee = llvmRareCallee(&program, shape) }
     state.placed = !ownerSlot && llvmPlaced(&module, &program, id)
     if state.placed { llvmEmitPlacedWrapper(&module, &program, &function, id) }
     const attributes = if shortDecodeFallback || fastSha { " noinline" } else {
@@ -1160,7 +1175,8 @@ fn llvmEmitFunctionBody(
             function.packageName + "/" + function.sourcePath) + "}"
     } else { "" }
     llvmEmitFunctionDefinitionSignature(&builder, &program, &function, id,
-        attributes + attachment + partition, ownerSlot, nameSuffix)
+        attributes + if quiet { " \"fdn-quiet\"" } else { "" } + attachment + partition,
+        ownerSlot, nameSuffix)
     llvmBlock(&builder, &state, "entry")
     match shortBytes {
         Some(operation): {
@@ -1285,7 +1301,7 @@ fn llvmEmitExportedWrapper(
         llvmWrite(&builder, argument)
         parameter += 1
     }
-    llvmWrite(&builder, ") {\n")
+    llvmWrite(&builder, ")" + llvmLinkedMark(&module) + " {\n")
     var state = newLlvmFunctionEmission(id, 0)
     llvmBlock(&builder, &state, "entry")
     parameter = 0

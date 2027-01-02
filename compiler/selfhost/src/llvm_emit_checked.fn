@@ -66,12 +66,26 @@ fn llvmEmitFailureCheck(
         llvmEmitFrameLeave(&builder, &module, &state)
         llvmInstruction(&builder, &state, "ret i32 1")
     } else {
-        llvmRequireExternal(&module, "fdn_panic_cstr", "void @fdn_panic_cstr(ptr)")
-        llvmInstruction(&builder, &state, "call void @fdn_panic_cstr(ptr " + textValue + ")")
+        llvmInstruction(&builder, &state,
+            "call void " + llvmFailure(&module) + "(ptr " + textValue + ")")
         llvmInstruction(&builder, &state, "unreachable")
     }
     state.terminated = true
     llvmBlock(&builder, &state, passed)
+}
+
+/// What a failed check calls. Where the calls are listed, a function of the program links the one
+/// frame, so that the place of a check is no more than a call.
+fn llvmFailure(&module llvmModuleEmission) String {
+    llvmRequireExternal(&module, "fdn_panic_cstr", "void @fdn_panic_cstr(ptr)")
+    if !module.listsCalls return "@fdn_panic_cstr"
+    if !module.failsListed {
+        module.failsListed = true
+        llvmWrite(&module.functions,
+            "define internal void @fdn.fail(ptr %message) cold noinline noreturn nounwind {\n" +
+            "entry:\n  call void @fdn_panic_cstr(ptr %message)\n  unreachable\n}\n\n")
+    }
+    "@fdn.fail"
 }
 
 /// The way that failed checks sharing a frame take.

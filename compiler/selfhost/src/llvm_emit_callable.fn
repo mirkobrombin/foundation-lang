@@ -246,7 +246,9 @@ fn llvmEmitFunctionValueCall(
     } else {
         llvmAppendArguments(&program, &invocation, &call, &types, &values, plan.external)
     }
+    // A trace shows the function of C only when that links a frame itself.
     llvmWrite(&invocation, ")")
+    if module.listsCalls && plan.external { llvmWrite(&invocation, ", !fdn.native !{}") }
     const callText = llvmFinish(&invocation)
     if valueType.kind == .Void || indirect {
         llvmInstruction(&builder, &state, callText)
