@@ -5,6 +5,12 @@ const latestSdkNews = {
   date: '2027-01-02',
   description: 'Programs built with Forge run with fewer instructions, and an edit builds again only the functions it touches. New: an interface toolkit, and TOML, YAML, CSV and command lines in the standard library.',
 };
+export const kitPost = {
+  path: '/foundation-1-8-0/',
+  title: 'Foundation 1.8.0: faster programs and a UI toolkit',
+  date: '2027-01-02',
+  description: 'Programs built with Forge run with fewer instructions, builds after an edit take less time, and one toolkit makes native windows and web pages.',
+};
 export const runtimePost = {
   path: '/foundation-1-7-9/',
   title: 'Foundation 1.7.9 builds faster on Windows and macOS',
@@ -102,6 +108,7 @@ export const pages = {
   '/science/': { description: 'Sine, exponential, logarithm and other functions for simulations that give the same digits on Linux, Windows and macOS and in the browser. Try it on this page.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
   [sciencePost.path]: { description: sciencePost.description, kind: 'BlogPosting', date: sciencePost.date },
+  [kitPost.path]: { description: kitPost.description, kind: 'BlogPosting', date: kitPost.date },
   [runtimePost.path]: { description: runtimePost.description, kind: 'BlogPosting', date: runtimePost.date },
   [windowsPost.path]: { description: windowsPost.description, kind: 'BlogPosting', date: windowsPost.date },
   [debuggerPost.path]: { description: debuggerPost.description, kind: 'BlogPosting', date: debuggerPost.date },
@@ -146,7 +153,7 @@ export function bookAlternates(path) {
 
 export function coverFor(path) {
   if (path === javascriptLaunchPost.path) return absolute('/covers/javascript.png');
-  if (path === verificationPost.path || path === forgePost.path || path === speedPost.path || path === syntaxPost.path || path === debuggerPost.path || path === windowsPost.path || path === runtimePost.path || path === sciencePost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
+  if (path === verificationPost.path || path === forgePost.path || path === speedPost.path || path === syntaxPost.path || path === debuggerPost.path || path === windowsPost.path || path === kitPost.path || path === runtimePost.path || path === sciencePost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
 }
@@ -200,6 +207,7 @@ export const sdkReleases = [
 ];
 
 export const news = [
+  { ...kitPost, url: absolute(kitPost.path) },
   { ...runtimePost, url: absolute(runtimePost.path) },
   { ...windowsPost, url: absolute(windowsPost.path) },
   { ...debuggerPost, url: absolute(debuggerPost.path) },
