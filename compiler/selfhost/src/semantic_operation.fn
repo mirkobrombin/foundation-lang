@@ -36,6 +36,31 @@ fn semanticDeclaredWork(
     found
 }
 
+/// The operation of a function of C that a package declares itself. C reserves these names for its
+/// library, so a declaration without a body means the function of that library.
+fn semanticNamedOperation(
+    &declaration functionDeclaration,
+    &target semanticFunction
+) firOperation {
+    const none = firOperation { shape = vectorShape {} }
+    if declaration.hasBody || declaration.variadic return none
+    const symbol = semanticOptionalStringCopy(declaration.cSymbol) else { return none }
+    const work = semanticNamedWork(symbol)
+    if !firWorks(work) return none
+    const gives = target.returnType.kind
+    const shape = firWorkShape(work, &target.parameterTypes, gives)
+    if shape.lanes == 0 { none } else { firOperation { shape = shape work = work } }
+}
+
+fn semanticNamedWork(symbol String) firWork {
+    if symbol == "sqrt" return .Sqrt
+    if symbol == "fabs" return .Magnitude
+    if symbol == "floor" return .Floor
+    if symbol == "ceil" return .Ceiling
+    if symbol == "trunc" return .Truncate
+    .None
+}
+
 /// What a function says that it does. The compiler trusts that the body and the instructions of a
 /// backend give the same results, so only the standard library can say it.
 fn semanticOperationOf(
@@ -46,7 +71,7 @@ fn semanticOperationOf(
 ) firOperation {
     const none = firOperation { shape = vectorShape {} }
     var operation = semanticDeclaredWork(&analyzer, &source, &target.attributes)
-    if !firWorks(operation.work) return none
+    if !firWorks(operation.work) return semanticNamedOperation(&declaration, &target)
     if !text.StartsWith(declaration.packageName, "std.") {
         analyzer.diagnostics.reportError(
             "FDN2553", "only the standard library can use @Operation", declaration.span)

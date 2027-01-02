@@ -1,0 +1,30 @@
+// Names that a program gives to functions of C that are instructions.
+extern c fn cut(value f64) f64 as trunc
+extern c fn down(value f64) f64 as floor
+extern c fn up(value f64) f64 as ceil
+extern c fn root(value f64) f64 as sqrt
+extern c fn size(value f64) f64 as fabs
+
+fn cell(value f64) i32 {
+    const whole = i32.From(cut(value)) else { panic("no cell") }
+    whole
+}
+
+fn cells(&values [6]f64) i32 {
+    var total = 0
+    for value in values { total = total * 3 + cell(value) }
+    total
+}
+
+fn sums(&values [6]f64) f64 {
+    var total = 0.0
+    for value in values { total = total * 2.0 + down(value) + up(value) * 0.5 + root(size(value)) }
+    total
+}
+
+fn main() i32 {
+    var values = [0.25, -0.25, 2.25, -2.25, 6.25, -6.25]
+    if cells(&values) != 48 return 1
+    if sums(&values) != 70.5 return 2
+    0
+}
