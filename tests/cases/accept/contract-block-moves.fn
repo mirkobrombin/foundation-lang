@@ -1,0 +1,237 @@
+import foundation.worker
+import std.array
+import std.concurrent
+import std.format
+import std.memory
+
+contract Item {
+    fn Read(self) i32
+}
+
+struct Small implements Item {
+    value i32
+
+    fn Read(self) i32 { self.value }
+}
+
+fn make(value i32) own Item {
+    own Small { value = value }
+}
+
+// Takes and releases 24-byte blocks, so a block released by a contract owner
+// is reused with a known payload before the next check.
+fn spray(base i32) void {
+    var index = 0
+    while index < 64 {
+        const item = make(base + index)
+        discard item.Read()
+        index += 1
+    }
+}
+
+fn check(name String, got i32, want i32) void {
+    if got != want {
+        print(name + ": got " + format.I32(got) + " want " + format.I32(want))
+        panic("wrong value")
+    }
+    print(name + " ok")
+}
+
+struct Box {
+    item own Item
+    tag i32
+}
+
+enum Holder {
+    Empty
+    Full(own Item)
+}
+
+fn through($item own Item) own Item {
+    item
+}
+
+fn unbox($box own Box) own Item {
+    const Box { item, tag } = box
+    if tag != 1 { panic("wrong tag") }
+    item
+}
+
+fn rebox(value i32) own Item {
+    const plain = Small { value = value }
+    own plain
+}
+
+fn early(stop bool) i32 {
+    const first = make(31)
+    const second = make(32)
+    if stop { return first.Read() + second.Read() }
+    spray(100)
+    first.Read() + second.Read()
+}
+
+struct Keeper {
+    item own Item
+    name String
+
+    fn drop(&self) void {
+        print("drop " + self.name + " " + format.I32(self.item.Read()))
+    }
+}
+
+@concurrent.Transferable()
+struct Parcel {
+    @concurrent.TransferableHandle()
+    items *void
+
+    fn take(&self) array.Array<own Item> {
+        const items = self.items
+        // SAFETY: the parcel exclusively owns this initialized allocation.
+        unsafe {
+            self.items = null<*void>()
+            const result = moveFrom(pointerCast<*array.Array<own Item>>(items))
+            memory.Release(items, sizeOf<array.Array<own Item>>())
+            return result
+        }
+    }
+
+    fn drop(&self) void {
+        // SAFETY: a parcel owns its allocation until take clears the pointer.
+        unsafe {
+            if isNull(self.items) return
+        }
+        discard self.take()
+    }
+}
+
+fn pack($items array.Array<own Item>) Parcel {
+    // SAFETY: the fresh slot stores only the list of scalar contract owners.
+    unsafe {
+        const block = memory.Allocate(sizeOf<array.Array<own Item>>())
+        if isNull(block) { panic("cannot allocate parcel") }
+        const address = pointerCast<*array.Array<own Item>>(block)
+        moveInto(address, $items)
+        return Parcel { items = block }
+    }
+}
+
+task receive($parcel Parcel, base i32) void {
+    var carried = parcel
+    var items = carried.take()
+    // The owners were allocated on the main thread and are released here.
+    spray(base)
+    if items[0].Read() != 21 || items[1].Read() != 22 { panic("task values") }
+    const moved = items.Pop() else { panic("empty parcel") }
+    discard moved
+    // The released blocks are reused on this thread before the last check.
+    spray(base + 100)
+    if items[0].Read() != 21 { panic("task reused value") }
+    // SAFETY: the parcel was taken, so its pointer is null.
+    unsafe {
+        discard carried
+    }
+}
+
+fn main() i32 {
+    // Out of a field.
+    var box = Box { item = make(1) tag = 1 }
+    const fromField = replace box.item with make(2)
+    spray(1000)
+    check("field", fromField.Read(), 1)
+    check("field-new", box.item.Read(), 2)
+
+    // Out of an enum case, moved by a match.
+    const holder = Holder.Full(make(3))
+    const fromEnum = match holder {
+        Empty: make(0)
+        Full(item): item
+    }
+    spray(2000)
+    check("enum", fromEnum.Read(), 3)
+
+    // Out of an Option.
+    var option = Option<own Item>.Some(make(4))
+    const fromOption = replace option with .None
+    const unwrapped = fromOption else { panic("empty option") }
+    spray(3000)
+    check("option", unwrapped.Read(), 4)
+
+    // Out of a Result.
+    const result = Result<own Item, String>.Ok(make(5))
+    const fromResult = match result {
+        Ok(item): item
+        Err(error): { panic(error) }
+    }
+    spray(4000)
+    check("result", fromResult.Read(), 5)
+
+    // In a list that grows, then replaced and popped.
+    var items = array.New<own Item>()
+    items.Push(make(6))
+    items.Push(make(7))
+    items.Push(make(8))
+    spray(5000)
+    check("list-0", items[0].Read(), 6)
+    check("list-2", items[2].Read(), 8)
+    const replaced = replace items[1] with make(9)
+    spray(6000)
+    check("replace-old", replaced.Read(), 7)
+    check("replace-new", items[1].Read(), 9)
+    const popped = items.Pop() else { panic("empty list") }
+    spray(7000)
+    check("pop", popped.Read(), 8)
+
+    // A closure that captures the owner.
+    const captured = make(10)
+    const reader = fn() i32 capture($captured) {
+        captured.Read()
+    }
+    spray(8000)
+    check("closure", reader(), 10)
+
+    // A return through several functions.
+    const returned = through(through(through(make(11))))
+    spray(9000)
+    check("returns", returned.Read(), 11)
+
+    // Out of an owned struct by destructuring, and a re-boxed plain value.
+    const owned = own Box { item = make(12) tag = 1 }
+    const unboxed = unbox($owned)
+    const reboxed = rebox(13)
+    spray(10000)
+    check("destructure", unboxed.Read(), 12)
+    check("rebox", reboxed.Read(), 13)
+
+    // Early return with live owners, then reuse of their blocks.
+    check("early", early(true), 63)
+    spray(11000)
+
+    // Interleaved live owners: releasing one must not disturb the other.
+    const keeper = make(41)
+    const gone = make(42)
+    discard gone.Read()
+    spray(12000)
+    check("interleaved", keeper.Read(), 41)
+
+    // Owners carried to a worker thread and released there.
+    var carried = array.New<own Item>()
+    carried.Push(make(21))
+    carried.Push(make(22))
+    const parcel = pack($carried)
+    const pool = worker.NewPool(1)
+    pool.Start(spawn receive($parcel, 13000))
+    spray(14000)
+    check("main-kept", keeper.Read(), 41)
+    pool.Shutdown()
+    spray(15000)
+    check("main-after", keeper.Read(), 41)
+
+    // The deferred cleanup of two keepers runs in reverse order.
+    const a = Keeper { item = make(51) name = "a" }
+    const b = Keeper { item = make(52) name = "b" }
+    discard a.item.Read()
+    discard b.item.Read()
+    spray(16000)
+    print("contract block moves done")
+    0
+}

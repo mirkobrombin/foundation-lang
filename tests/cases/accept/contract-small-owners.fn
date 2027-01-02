@@ -1,0 +1,77 @@
+import foundation.worker
+import std.array
+import std.concurrent
+import std.memory
+
+contract Item {
+    fn Read(self) i32
+}
+
+struct Small implements Item {
+    value i32
+
+    fn Read(self) i32 { self.value }
+}
+
+fn make(value i32) own Item {
+    own Small { value = value }
+}
+
+@concurrent.Transferable()
+struct Parcel {
+    @concurrent.TransferableHandle()
+    items *void
+
+    fn take(&self) array.Array<own Item> {
+        const items = self.items
+        // SAFETY: the parcel exclusively owns this initialized allocation.
+        unsafe {
+            self.items = null<*void>()
+            const result = moveFrom(pointerCast<*array.Array<own Item>>(items))
+            memory.Release(items, sizeOf<array.Array<own Item>>())
+            return result
+        }
+    }
+
+    fn drop(&self) void {
+        // SAFETY: a parcel owns its allocation until take clears the pointer.
+        unsafe {
+            if isNull(self.items) return
+        }
+        discard self.take()
+    }
+}
+
+fn pack($items array.Array<own Item>) Parcel {
+    // SAFETY: the fresh slot stores only the list of scalar contract owners.
+    unsafe {
+        const block = memory.Allocate(sizeOf<array.Array<own Item>>())
+        if isNull(block) { panic("cannot allocate parcel") }
+        const address = pointerCast<*array.Array<own Item>>(block)
+        moveInto(address, $items)
+        return Parcel { items = block }
+    }
+}
+
+task receive($parcel Parcel) void {
+    var carried = parcel
+    var items = carried.take()
+    const first = replace items[0] with make(30)
+    if first.Read() != 10 { panic("wrong replaced value") }
+    discard first
+    const last = items.Pop() else { panic("empty parcel") }
+    if last.Read() != 20 || items[0].Read() != 30 { panic("wrong parcel values") }
+    discard last
+    print("contract owners moved")
+}
+
+fn main() i32 {
+    var items = array.New<own Item>()
+    items.Push(make(10))
+    items.Push(make(20))
+    const parcel = pack($items)
+    const pool = worker.NewPool(1)
+    pool.Start(spawn receive($parcel))
+    pool.Shutdown()
+    0
+}

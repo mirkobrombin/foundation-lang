@@ -1,5 +1,108 @@
 package foundation.compiler
 
+import std.text
+
+fn releaseTestLlvm(source String) String {
+    var parsed = parseSource(text.Copy(source), 71)
+    expect(!parsed.diagnostics.hasErrors())
+    var analysis = analyzeProgram(&parsed.program, analyzeOptions {
+        requireMain = true
+        retainInvalidModel = false
+        target = .Linux
+    })
+    var model = requireSemanticModel($analysis)
+    var program = lowerProgram(&parsed.program, &model)
+    emitSelfHostedTargetLlvm(&program, "test.fn", .None, .None, llvmEmissionTarget {
+        architecture = "x86_64"
+        platform = .Linux
+        pointerBits = 64
+        debugMetadata = false
+        shortByteOperations = true
+    })
+}
+
+test "a guarded store can inline through a checked numeric conversion" {
+    const ir = releaseTestLlvm(
+        "extern c fn grow() void as test_grow\n" +
+        "fn put(&slot u8, value u64, full bool) void {\n" +
+        "    if full { grow() }\n" +
+        "    const low = u8.From(value) else { panic(\"not a byte\") }\n" +
+        "    slot = low\n" +
+        "}\n" +
+        "fn main() i32 {\n" +
+        "    var slot u8 = 0\n" +
+        "    put(&slot, 42, false)\n" +
+        "    i32.From(slot)\n" +
+        "}\n"
+    )
+    const body = text.Find(ir, ".placed(ptr %fdn_caller_place") else {
+        panic("missing guarded body")
+    }
+    const line = text.FindFrom(ir, "\n", body) else { panic("missing end of signature") }
+    const signature = text.Slice(ir, body, line) else { panic("missing signature") }
+    expect(text.Contains(signature, "alwaysinline"))
+    expect(text.Contains(ir, "not a byte"))
+}
+
+test "a small fresh contract value shares its descriptor block" {
+    const ir = releaseTestLlvm(
+        "contract Item { fn Read(self) i32 }\n" +
+        "struct Small implements Item {\n" +
+        "    value i32\n" +
+        "    fn Read(self) i32 { self.value }\n" +
+        "}\n" +
+        "fn make() own Item { own Small { value = 42 } }\n" +
+        "fn main() i32 { const item = make() item.Read() }\n"
+    )
+    expect(text.Contains(ir, "call ptr @fdn.block.take(i64 24)"))
+    expect(text.Contains(ir, "_inline_drop(ptr %fdn_data)"))
+}
+
+test "a consuming contract method keeps the concrete owner separate" {
+    const ir = releaseTestLlvm(
+        "contract Item { fn Take($self) i32 }\n" +
+        "struct Small implements Item {\n" +
+        "    value i32\n" +
+        "    fn Take($self) i32 { self.value }\n" +
+        "}\n" +
+        "fn make() own Item { own Small { value = 42 } }\n" +
+        "fn main() i32 { const item = make() item.Take() }\n"
+    )
+    expect(!text.Contains(ir, "_inline_drop"))
+    expect(text.Contains(ir, "call void @fdn_dealloc("))
+}
+
+test "LLVM suggests inlining a small private body" {
+    const ir = releaseTestLlvm(
+        "fn twice(value i32) i32 { value + value }\n" +
+        "fn main() i32 { twice(21) }\n"
+    )
+    expect(text.Contains(ir, "i32 %fdn_arg_0) inlinehint {"))
+}
+
+test "checks in an eager frame can share the panic block" {
+    const ir = releaseTestLlvm(
+        "extern c fn opaque(value u64) u64 as checked_opaque\n" +
+        "fn checked(value u64) u64 { value + value * opaque(value) }\n" +
+        "fn main() i32 { discard checked(42) 0 }\n"
+    )
+    expect(text.Contains(ir, "phi <2 x i32>"))
+    expect(text.Contains(ir, "phi ptr"))
+}
+
+test "a fixed array offset branches once before the load" {
+    const ir = releaseTestLlvm(
+        "fn read(index usize) u64 {\n" +
+        "    const first u64 = 10\n" +
+        "    const items = [first, 20, 30]\n" +
+        "    items[index - 2]\n" +
+        "}\n" +
+        "fn main(args [String]) i32 { discard read(len(args)) 0 }\n"
+    )
+    expect(text.Contains(ir, "index.offset.failed"))
+    expect(!text.Contains(ir, "@llvm.usub.with.overflow"))
+}
+
 test "application JSON strings escape quotes and control bytes" {
     expect(applicationJSONString("plain") == "\"plain\"")
     expect(applicationJSONString("a\"b\\c") == "\"a\\\"b\\\\c\"")

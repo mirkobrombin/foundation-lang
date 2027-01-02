@@ -9605,6 +9605,7 @@ if(BUILD_TESTING)
             accept/large-values accept/large-literals accept/last-steps
             accept/sequence-temporaries accept/text-parts
             accept/function-options accept/raw-nodes accept/unicode
+            accept/contract-small-owners accept/contract-block-moves
             accept/loop-jumps accept/float-loops accept/index-checks
             accept/match-tables
             accept/large-divisors accept/call-words-floats accept/capture-large-enum accept/address-in-place accept/short-if-tail accept/wide-loops accept/bounded-sums accept/word-loops accept/kept-lists accept/taken-values accept/narrow-loops accept/short-rounds accept/shared-values accept/paired-rounds accept/known-choices accept/zero-factor accept/array-limits accept/counted-loops accept/text-lengths accept/falling-index accept/float-pairs accept/float-operands accept/own-options accept/frame-calls accept/compound-self accept/nested-indices accept/meeting-limits accept/marked-pages accept/serializer-direct accept/serializer-tree
@@ -9623,17 +9624,45 @@ if(BUILD_TESTING)
         if(program_name MATCHES "^(address-in-place|float-conversions|unicode)$")
             set(program_unchecked ON)
         endif()
+        set(program_release OFF)
+        if(program_name STREQUAL "contract-small-owners" OR program_name STREQUAL "contract-block-moves")
+            set(program_release ON)
+        endif()
         add_test(
             NAME compiler.run.backends-agree.${program_name}
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
                 -DSOURCES=${program_source}
                 -DUNCHECKED=${program_unchecked}
+                -DRELEASE=${program_release}
                 -DBACKENDS=${agreement_backends}
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/${program_name}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
         )
     endforeach()
+    add_test(
+        NAME compiler.run.backends-agree.checked-helper
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/checked-helper.fn
+            -DBACKENDS=${agreement_backends}
+            -DMODES=bad
+            -DPANIC_FRAME=main.Table.put
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/checked-helper
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    add_test(
+        NAME compiler.run.backends-agree.fixed-index-offset
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/fixed-index-offset.fn
+            -DBACKENDS=${agreement_backends}
+            -DMODES=underflow,outside
+            -DRELEASE=ON
+            -DIGNORE_PANIC_POSITION=ON
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/fixed-index-offset
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
     file(GLOB form_programs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/forms/*.fn")
     set(form_names reject panic)
     foreach(form_program IN LISTS form_programs)

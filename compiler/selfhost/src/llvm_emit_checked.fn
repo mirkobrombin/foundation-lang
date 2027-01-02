@@ -74,7 +74,7 @@ fn llvmEmitFailureCheck(
     llvmBlock(&builder, &state, passed)
 }
 
-/// The way that all failed checks of a small body take.
+/// The way that failed checks sharing a frame take.
 fn llvmEmitSharedFailure(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -85,19 +85,27 @@ fn llvmEmitSharedFailure(
     const block = "" + state.failure
     const lines = "" + state.failedLines
     const messages = "" + state.failedMessages
-    const frame = "" + state.deferredFrame.address
     llvmSetLocation(&state, function.sourceSpan)
     llvmBlock(&builder, &state, block)
     const line = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, line + " = phi <2 x i32> " + lines)
     const message = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, message + " = phi ptr " + messages)
-    discard llvmEmitDeferredFrame(&builder, &module, &state)
-    const place = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, place + " = getelementptr inbounds %fdn.frame, ptr " +
-        frame + ", i32 0, i32 4")
+    var place = "" + state.frameLocation
+    if state.placed {
+        const frame = "" + state.deferredFrame.address
+        discard llvmEmitDeferredFrame(&builder, &module, &state)
+        place = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, place + " = getelementptr inbounds %fdn.frame, ptr " +
+            frame + ", i32 0, i32 4")
+    }
     llvmInstruction(&builder, &state,
         "store <2 x i32> " + line + ", ptr " + place + ", align 4")
+    if place == state.frameLocation {
+        // The panic must read the phi line, not the function span.
+        state.storedLine = state.locationLine
+        state.storedColumn = state.locationColumn
+    }
     llvmRequireExternal(&module, "fdn_panic_cstr", "void @fdn_panic_cstr(ptr)")
     llvmInstruction(&builder, &state, "call void @fdn_panic_cstr(ptr " + message + ")")
     llvmInstruction(&builder, &state, "unreachable")

@@ -1,0 +1,28 @@
+import std.array
+
+struct Entry {
+    value u64
+}
+
+struct Table {
+    entries array.Array<Entry>
+    places array.Array<usize>
+    tracked bool
+
+    fn put(&self, at usize, value Entry) void {
+        self.entries[at] = value
+        if self.tracked { self.places[at] = at }
+    }
+}
+
+fn main(args [String]) i32 {
+    var table = Table {
+        entries = array.Filled<Entry>(1, Entry { value = 0 })
+        places = array.Filled<usize>(1, 0)
+        tracked = true
+    }
+    table.put(len(args), Entry { value = 42 })
+    if table.entries[0].value != 42 return 1
+    print("checked helper wrote the entry")
+    0
+}

@@ -349,6 +349,13 @@ fn llvmFastTail(
         }
         Variable(_): {}
         Assignment(_): {}
+        LetElse(found): {
+            const conversion = match llvmCountExpression(&function, found.initializer) {
+                Call(call): match call.kind { NumericConversion: true _: false }
+                _: false
+            }
+            if !conversion return false
+        }
         // Putting a value into raw storage is a store.
         Expression(found): {
             const stores = match llvmCountExpression(&function, found.expression) {
@@ -888,6 +895,36 @@ fn llvmEmitPlacedWrapper(
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
+// Release runs on cold paths: forcing it into callers grows hot frames for no
+// gain, so those functions keep the cost model's own decision.
+fn llvmReleasesMemory(&program firProgram, &function firFunction) bool {
+    var expression u64 = 0
+    while expression < function.expressions.len() {
+        const item = cExpressionAt(&function, expression)
+        const firExpression { value type span } = item
+        discard type
+        discard span
+        match value {
+            Call(payload): {
+                if payload.kind == .Function && payload.function < program.functions.len() {
+                    const target = cFunctionAt(&program, payload.function)
+                    var release = false
+                    if target.packageName == "std.memory" {
+                        release = match copyFirStringOption(target.cSymbol) {
+                            Some(symbol): symbol == "foundation_runtime_memory_release"
+                            None: false
+                        }
+                    }
+                    if release return true
+                }
+            }
+            _: {}
+        }
+        expression += 1
+    }
+    false
+}
+
 fn llvmEmitFunctionBody(
     &module llvmModuleEmission,
     &program firProgram,
@@ -939,7 +976,15 @@ fn llvmEmitFunctionBody(
     const attributes = if shortDecodeFallback || fastSha { " noinline" } else {
         if llvmInlineArrayTransform(&function) || guarded {
             " alwaysinline"
-        } else { "" }
+        } else {
+            if module.shortByteOperations && !module.incremental &&
+                !function.exported && !function.sharedExport && !function.closure &&
+                !function.taskFunction && function.statements.len() <= 24 &&
+                function.expressions.len() <= 96 &&
+                !llvmReleasesMemory(&program, &function) {
+                " inlinehint"
+            } else { "" }
+        }
     }
     const nameSuffix = if shortDecodeFallback { ".owner_slot.normal" } else {
         if ownerSlot { ".owner_slot" } else {
@@ -1008,7 +1053,9 @@ fn llvmEmitFunctionBody(
         llvmPrepareOwnerReplacement(&program, &function, &state)
         llvmOpenListScopes(&builder, &module, &function, &state)
         state.meets = !ownerSlot && llvmMeets(&program, &function)
-        state.sharesFailure = state.placed && !state.checkedShellCell
+        const sharedEager = module.shortByteOperations && after == 0 &&
+            state.frameLocation != "" && !module.externalFrameCalls
+        state.sharesFailure = (state.placed || sharedEager) && !state.checkedShellCell
         const body = function.body
         const exits = llvmEmitBlock(&builder, &module, &program,
             &function, &state, body)
