@@ -3815,6 +3815,17 @@ if(BUILD_TESTING)
                 )
             endforeach()
         endforeach()
+        foreach(slice_backend forge llvm c)
+            add_test(
+                NAME compiler.run.slice-loan-view.${slice_backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/slice-loan-view.fn
+                    -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/slice-loan-view.out
+                    -DBACKEND=${slice_backend}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+            )
+        endforeach()
         add_test(
             NAME tooling.test.cli.forge
             COMMAND ${CMAKE_COMMAND}
@@ -10374,6 +10385,16 @@ if(BUILD_TESTING)
                 -DC_COMPILER=${CMAKE_C_COMPILER}
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/tasks.fn
                 -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/tasks.c
+                -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-warnings.cmake
+        )
+        add_test(
+            NAME compiler.emit-c.slice-loan-view
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DC_COMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/slice-loan-view.fn
+                -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/slice-loan-view.c
                 -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-warnings.cmake
         )
