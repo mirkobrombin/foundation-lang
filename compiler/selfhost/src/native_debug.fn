@@ -40,6 +40,8 @@ struct nativeDebug {
     // Where the code of each function starts.
     starts wordTable = newWordTable()
     firstName u64 = 0
+    // The expression that is being written.
+    scratch nativeBuffer = nativeDebugBuffer()
 }
 
 struct nativeDebugSection {
@@ -94,35 +96,53 @@ fn nativeDebugAdd(&debug nativeDebug, name String, $data nativeBuffer, $links wo
 
 fn nativeUnsigned(&output nativeBuffer, value u64) void {
     var rest = value
+    var packed u64 = 0
+    var width u64 = 0
+    // Up to eight bytes fit into the word that is written at once.
     while rest >= 128 {
-        nativeWord(&output, (rest & 127) | 128, 1)
+        if width == 7 {
+            nativeWord(&output, packed, 7)
+            packed = 0
+            width = 0
+        }
+        packed = packed | (((rest & 127) | 128) << (width * 8))
         rest = rest >> 7
+        width += 1
     }
-    nativeWord(&output, rest, 1)
+    nativeWord(&output, packed | (rest << (width * 8)), width + 1)
 }
 
 /// A number in two's complement.
 fn nativeSigned(&output nativeBuffer, value u64) void {
     var rest = value
+    var packed u64 = 0
+    var width u64 = 0
     const negative = value >> 63 != 0
     while true {
         const low = rest & 127
         rest = rest >> 7
         if negative { rest = rest | (127 << 57) }
         const done = if negative { ~rest == 0 && low >= 64 } else { rest == 0 && low < 64 }
-        nativeWord(&output, if done { low } else { low | 128 }, 1)
+        packed = packed | ((if done { low } else { low | 128 }) << (width * 8))
+        width += 1
+        if done || width == 7 {
+            nativeWord(&output, packed, width)
+            packed = 0
+            width = 0
+        }
         if done return
     }
 }
 
 fn nativeAppend(&output nativeBuffer, $data nativeBuffer) void {
     var source = data
-    const finished = source.data.bytes() else {
-        source.failed = true
-        return
-    }
-    output.append(finished)
-    if output.failed return
+    nativeAppendAll(&output, &source)
+}
+
+/// Add all bytes of a buffer that stays.
+fn nativeAppendAll(&output nativeBuffer, &source nativeBuffer) void {
+    if source.failed { output.reject() }
+    if output.accepts(source.len()) { output.data.appendTable(&source.data) }
 }
 
 fn nativePatch(&output nativeBuffer, at u64, value u64) void {

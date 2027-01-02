@@ -212,6 +212,13 @@ fn nativePlaceCode(
     if pointer { nativeWord(&output, 0x9f, 1) }
 }
 
+/// Take the block for one expression, which comes back once the expression is copied.
+fn nativeDebugScratch(&debug nativeDebug) nativeBuffer {
+    var code = replace debug.scratch with nativeDebugBuffer()
+    code.data.clear()
+    code
+}
+
 /// The places of one name of a function, and the type it is shown with.
 struct nativeNamed {
     places wordTable = newWordTable()
@@ -330,13 +337,13 @@ fn nativeRecordCode(
 }
 
 /// Add an expression to a list for a part of the code.
-fn nativeListPlace(&list nativeBuffer, from u64, to u64, $code nativeBuffer) void {
+fn nativeListPlace(&list nativeBuffer, from u64, to u64, &code nativeBuffer) void {
     if to <= from return
     nativeWord(&list, 4, 1)
     nativeUnsigned(&list, from)
     nativeUnsigned(&list, to)
     nativeUnsigned(&list, code.len())
-    nativeAppend(&list, $code)
+    nativeAppendAll(&list, &code)
 }
 
 /// Where a name lives: nowhere, always at one place, or in a list.
@@ -365,22 +372,24 @@ fn nativeWherePlaces(
     if !record {
         const only = named.places.at(0)
         if count == 1 && notes.places.at(only * 6 + 1) == 0 {
-            var code = nativeDebugBuffer()
+            var code = nativeDebugScratch(&debug)
             nativePlaceCode(&code, &notes, only, arm, named.size, named.pointer)
             return nativeWhere { code = code }
         }
         discard debug.placeLists.add(lists.len())
+        var code = nativeDebugScratch(&debug)
         var i u64 = 0
         while i < count {
             const place = named.places.at(i)
             i += 1
             const bounded = notes.places.at(place * 6 + 1) != 0
-            var code = nativeDebugBuffer()
+            code.data.clear()
             nativePlaceCode(&code, &notes, place, arm, named.size, named.pointer)
             const from = if bounded { notes.places.at(place * 6) } else { start }
             const to = if bounded { notes.places.at(place * 6 + 1) } else { end }
-            nativeListPlace(&lists, from, to, $code)
+            nativeListPlace(&lists, from, to, &code)
         }
+        debug.scratch = code
         nativeWord(&lists, 0, 1)
         return nativeWhere { listed = true code = nativeDebugBuffer() }
     }
@@ -403,6 +412,7 @@ fn nativeWherePlaces(
     linkSort(&events)
     discard debug.placeLists.add(lists.len())
     var from = events.at(0) >> 32
+    var code = nativeDebugScratch(&debug)
     i = 0
     while i < events.len() {
         const event = events.at(i)
@@ -415,9 +425,9 @@ fn nativeWherePlaces(
                 k += 1
             }
             if some {
-                var code = nativeDebugBuffer()
+                code.data.clear()
                 nativeRecordCode(&code, &notes, &named, &active, arm)
-                nativeListPlace(&lists, from, at, $code)
+                nativeListPlace(&lists, from, at, &code)
             }
             from = at
         }
@@ -428,6 +438,7 @@ fn nativeWherePlaces(
         }
         i += 1
     }
+    debug.scratch = code
     nativeWord(&lists, 0, 1)
     nativeWhere { listed = true code = nativeDebugBuffer() }
 }
@@ -520,8 +531,8 @@ fn nativeDebugNames(
         if place.listed { nativeUnsigned(&information.output, known) } else {
             if !place.lost {
                 nativeUnsigned(&information.output, place.code.len())
-                const code = replace place.code with nativeDebugBuffer()
-                nativeAppend(&information.output, $code)
+                nativeAppendAll(&information.output, &place.code)
+                debug.scratch = replace place.code with nativeDebugBuffer()
             }
         }
     }
@@ -640,7 +651,7 @@ fn nativeDebugCalls(
             nativeEntryStart(&information.output, .Passed)
             nativeWord(&information.output, 1, 1)
             nativeWord(&information.output, 0x50 + nativeDebugRegister(arm, place), 1)
-            var code = nativeDebugBuffer()
+            var code = nativeDebugScratch(&debug)
             if way == 0 {
                 nativeWord(&code, 0x10, 1)
                 nativeUnsigned(&code, value)
@@ -651,7 +662,8 @@ fn nativeDebugCalls(
                 }
             }
             nativeUnsigned(&information.output, code.len())
-            nativeAppend(&information.output, $code)
+            nativeAppendAll(&information.output, &code)
+            debug.scratch = code
         }
         if target != 0 { nativeWord(&information.output, 0, 1) }
     }
