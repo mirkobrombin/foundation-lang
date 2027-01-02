@@ -1,6 +1,26 @@
 ---
 import Document from '../layouts/Document.astro';
 import { kitPost as post } from '../site.mjs';
+import orderSource from '../news/1-8-0/order/src/main.fn?raw';
+import gallerySource from '../news/1-8-0/gallery/src/main.fn?raw';
+import configSource from '../news/1-8-0/config.fn?raw';
+import wordsSource from '../news/1-8-0/words.fn?raw';
+import greetSource from '../news/1-8-0/greet.fn?raw';
+
+const programs = [['Read a JSON file of 9.8 MB', 1705, 361], ['Read it and write it again', 2763, 589], ['Work through a file of a million lines', 4042, 1025]];
+const builds = [['Eleven edits, each one built and tested', 11.5, 8.1], ['The first build and test', 1.4, 1.7]];
+const escape = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+const paint = (source) => '<code>' + escape(source.trim()) + '</code>';
+// The code on the page is taken from the programs that run on it.
+const part = (source, start) => { const from = source.indexOf(start); return source.slice(from, source.indexOf('\n}', from) + 2); };
+const order = paint(part(orderSource, 'struct Order') + '\n\n' + part(orderSource, 'fn draw'));
+const run = paint(part(orderSource, 'fn main'));
+const chart = paint(part(gallerySource, 'fn sales'));
+const table = paint(part(gallerySource, 'fn orders'));
+const look = paint(part(gallerySource, 'fn choose'));
+const config = paint(configSource);
+const words = paint(wordsSource);
+const greet = paint(greetSource);
 ---
 <Document title={`${post.title} | Foundation Lang`} path={post.path} bodyClass="news-page">
 <Fragment slot="head">
@@ -13,53 +33,104 @@ import { kitPost as post } from '../site.mjs';
             <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
             <div class="news-meta"><time datetime={post.date}>2 January 2027</time><span>Mirko Brombin</span></div>
             <h1>{post.title}</h1>
-            <p class="news-deck">Foundation is a compiled language where the compiler frees the memory for you, without a garbage collector. In version 1.8.0 programs run with fewer instructions, builds after an edit take less time, and there is a toolkit for windows and web pages.</p>
+            <p class="news-deck">Foundation is a compiled language where the compiler frees the memory for you, without a garbage collector. Version 1.8.0 has a toolkit for windows and web pages. Programs run with fewer instructions, and builds after an edit take less time.</p>
         </div>
         <div class="news-article-layout">
             <aside class="article-outline" aria-label="In this article">
                 <ul>
+                    <li><a href="#ui">Foundation UI</a></li>
                     <li><a href="#programs">Faster programs</a></li>
                     <li><a href="#edits">Builds after an edit</a></li>
-                    <li><a href="#ui">Windows and web pages</a></li>
                     <li><a href="#library">Standard library</a></li>
                     <li><a href="#debug">Debugging</a></li>
                     <li><a href="#update">Updating</a></li>
                 </ul>
             </aside>
             <div class="article-copy">
+                <h2 id="ui">Foundation UI</h2>
+                <p>Foundation UI is a toolkit for making the windows of an app. You write one function that says what is on the screen, and the same program opens a window on Linux, Windows and macOS, or runs on a web page.</p>
+                <p>This is a program built with 1.8.0. You can use it here:</p>
+                <figure class="live" style="--tall:300px"><canvas data-program="order" aria-label="Order form"></canvas></figure>
+                <p>And this is its code. A <code>struct</code> holds the values, and <code>draw</code> puts them on the screen. <code>Button</code> returns <code>true</code> when somebody presses it.</p>
+                <pre set:html={order} />
+                <p>To open it in a window, give both to <code>window.Run</code>. For a web page, give them to <code>window.Page</code>.</p>
+                <pre set:html={run} />
+
+                <h3>Charts, tables and looks</h3>
+                <p>There are also lists, trees, menus, dialogs, a code editor and charts. This second program has three pages. The table in <em>Orders</em> has 100,000 rows, and the program only draws those that you see.</p>
+                <figure class="live" style="--tall:520px"><canvas data-program="gallery" aria-label="Coffee shop"></canvas></figure>
+                <p>The chart is one call. You give it the names, the values and the variable with the chosen day:</p>
+                <pre set:html={chart} />
+                <p>The table says how many rows it has and how many to show, and gets back the ones to draw:</p>
+                <pre set:html={table} />
+                <p>The switch at the start changes the look of the whole program. A look is a short text, so you can keep it in a file. It has the colors for light and dark screens, and the shape of the corners:</p>
+                <pre set:html={look} />
+                <p>You can use every component with the keyboard and with a screen reader. Text works in every script, also from right to left. The <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.8.0/docs/framework/ui.md">documentation of Foundation UI</a> has all the components.</p>
+
                 <h2 id="programs">Faster programs</h2>
                 <p>Forge is the part of the compiler that I write to turn Foundation into machine code. I rewrote how it treats loops: it now keeps values in the registers of the CPU from one turn to the next, and uses instructions that work on several numbers at once.</p>
-                <p>These are the instructions that the CPU runs for the same programs, built with <code>--backend forge --release</code> on Linux x86-64, in millions:</p>
-                <div class="figures"><table>
-                    <thead><tr><th>Program</th><th>1.7.11</th><th>1.8.0</th></tr></thead>
-                    <tbody>
-                        <tr><td>Read a JSON file of 9.8 MB</td><td>1,705</td><td>361</td></tr>
-                        <tr><td>Read it and write it again</td><td>2,763</td><td>589</td></tr>
-                        <tr><td>Work through a file of a million lines</td><td>4,042</td><td>1,025</td></tr>
-                    </tbody>
-                </table></div>
-                <p>In return, a release build takes a little more work: 960 million instructions for the JSON program, 841 before. LLVM is still the default, so add <code>--backend forge</code> to use Forge.</p>
+                <figure class="chart" aria-label="Millions of instructions for three programs">
+                    <figcaption>Millions of CPU instructions, fewer is better <span><i class="old"></i>1.7.11 <i class="new"></i>1.8.0</span></figcaption>
+                    {programs.map(([name, before, now]) => <div class="bar-row"><strong>{name}</strong>
+                        <div class="bar old" style={`width:${before / 40.42}%`}><span>{before.toLocaleString('en-US')}</span></div>
+                        <div class="bar new" style={`width:${now / 40.42}%`}><span>{now.toLocaleString('en-US')}</span></div></div>)}
+                </figure>
+                <p>I built the same source with both versions, with <code>--backend forge --release</code> on Linux x86-64. A release build takes a little more work in return: 960 million instructions for the JSON program, 841 before.</p>
+                <p>LLVM is still the default, so add <code>--backend forge</code> to use Forge:</p>
+                <pre><code>foundationc build . --backend forge --release -o build/app</code></pre>
 
                 <h2 id="edits">Builds after an edit</h2>
-                <p>With <code>--incremental-cache</code> and a folder, Forge compiles only the functions that your edit touches, and the ones that contain them. Building and testing share that work, and the program is the same, byte for byte, as one built from scratch.</p>
-                <p>I measured a project of 1,100 lines on Linux x86-64. Eleven edits, each one built and tested, took 11.5 seconds with 1.7.11 and take 8.1 now. The very first build and test went from 1.4 to 1.7 seconds, because it also fills the folder.</p>
-                <p>For now this works on Linux x86-64. On the other systems the folder keeps compiled functions, as in 1.7.11.</p>
+                <p>With <code>--incremental-cache</code> and a folder, Forge compiles only the functions that your edit touches, and the ones that contain them. It also keeps the tests, so building and testing share the work.</p>
+                <figure class="chart" aria-label="Seconds for eleven edits and for the first build">
+                    <figcaption>Seconds, fewer is better <span><i class="old"></i>1.7.11 <i class="new"></i>1.8.0</span></figcaption>
+                    {builds.map(([name, before, now]) => <div class="bar-row"><strong>{name}</strong>
+                        <div class="bar old" style={`width:${before / .115}%`}><span>{before}</span></div>
+                        <div class="bar new" style={`width:${now / .115}%`}><span>{now}</span></div></div>)}
+                </figure>
+                <p>The project has 1,100 lines. The first build takes longer than before because it also fills the folder.</p>
                 <pre><code>foundationc build . --backend forge --incremental-cache build/cache -o build/app</code></pre>
-
-                <h2 id="ui">Windows and web pages</h2>
-                <p><code>foundation.ui</code> is a new toolkit with buttons, fields, lists, tables, trees and charts. The same program opens a native window or runs on a web page. You can use all of it with the keyboard and with a screen reader, and it shows text in every script.</p>
+                <p>The program is the same, byte for byte, as one built from scratch. For now this works on Linux x86-64. On the other systems the folder keeps compiled functions, as in 1.7.11.</p>
 
                 <h2 id="library">Standard library</h2>
+                <p>TOML, YAML, CSV and command line options are now in the standard library, so you can use them without adding a package.</p>
+                <h3>TOML</h3>
+                <p><code>std.toml</code> can change one value of a file and leave the rest as it is, with the comments:</p>
+                <pre set:html={config} />
+                <pre class="output"><code>{`name = "api" # the service
+[server]
+port = 9090`}</code></pre>
+                <h3>Command line options</h3>
+                <p>With <code>std.cli</code> you describe the options of your program once. It reads them, writes the help, and finds the nearest name when somebody makes a typo:</p>
+                <pre set:html={greet} />
+                <pre class="output"><code>{`$ greet Ada -n 2
+hello Ada
+hello Ada
+
+$ greet Ada --tims 2
+greet: unknown option --tims; did you mean --times?
+Try 'greet --help'.`}</code></pre>
+                <h3>Files, lists and network</h3>
                 <ul>
-                    <li>TOML, YAML, CSV and command line options are now in the standard library, as <code>std.toml</code>, <code>std.yaml</code>, <code>std.csv</code> and <code>std.cli</code>.</li>
-                    <li>If an import finds no package, the error tells you where it is, or which line to add to your project.</li>
-                    <li>A program can read only a part of a file, and copy, append or compare whole lists in one call.</li>
+                    <li>A program can read only a part of a file.</li>
+                    <li>You can copy, append or compare whole lists in one call.</li>
                     <li>A UDP socket can send and receive at the same time.</li>
+                    <li>If an import finds no package, the error tells you where it is, or which line to add to your project.</li>
                 </ul>
 
                 <h2 id="debug">Debugging</h2>
-                <p><code>foundationc debug</code> opens your program in gdb or lldb, with the names and the values of your source. In VS Code, F5 does the same.</p>
-                <p>Release builds no longer contain debug data. Add <code>--symbols</code> if you want it.</p>
+                <p><code>foundationc debug</code> opens your program in gdb or lldb. You see your own functions, with the names and the values of your source:</p>
+                <pre set:html={words} />
+                <pre class="output"><code>{`$ foundationc debug words.fn --backend forge -- hello you
+(gdb) break words.fn:10
+(gdb) run
+10          print(word.Text)
+(gdb) print word
+$1 = {Text = "hello", Long = true}
+(gdb) up
+17              const word = describe(value)
+(gdb) print args
+$2 = length 2 = {"hello", "you"}`}</code></pre>
+                <p>In VS Code, F5 does the same. Release builds no longer contain debug data, so add <code>--symbols</code> if you want it.</p>
 
                 <h2 id="update">Updating</h2>
                 <p>This version fixes two security problems, so please update and build your programs again. The <a href="https://github.com/mirkobrombin/foundation-lang/security/advisories">advisories</a> say which programs are affected.</p>
@@ -70,13 +141,31 @@ import { kitPost as post } from '../site.mjs';
         </div>
     </article>
 </main>
+<script is:inline type="module">
+    const canvases = document.querySelectorAll('canvas[data-program]');
+    const watch = new IntersectionObserver((entries) => {
+        for (const { isIntersecting, target } of entries) if (isIntersecting) {
+            watch.unobserve(target);
+            import('/news/1-8-0/window.mjs').then(({ show }) => show(target, `/news/1-8-0/${target.dataset.program}.wasm`))
+                .catch(() => { target.parentElement.hidden = true; });
+        }
+    }, { rootMargin: '300px' });
+    canvases.forEach((canvas) => watch.observe(canvas));
+</script>
 </Document>
 <style>
 .article-copy { min-width:0; }
-.figures { overflow-x:auto; }
-.figures table { width:100%; border-collapse:collapse; }
-.figures th, .figures td { padding:.5rem .6rem; border-bottom:1px solid color-mix(in srgb, currentColor 20%, transparent); text-align:left; }
-.figures th + th, .figures td + td { text-align:right; font-variant-numeric:tabular-nums; }
-.article-copy pre { overflow-x:auto; }
+.article-copy h3 { margin-top:2.2rem; }
+.article-copy pre { overflow-x:auto; font-size:.84rem; line-height:1.55; padding:1rem 1.1rem; background:color-mix(in srgb, currentColor 5%, transparent); border:1px solid color-mix(in srgb, currentColor 12%, transparent); border-radius:4px; }
+.article-copy pre code { background:none; padding:0; color:inherit; font-size:inherit; }
+.article-copy pre.output { background:transparent; color:inherit; border:1px solid color-mix(in srgb, currentColor 22%, transparent); margin-top:-.4rem; }
+.live { margin:1.6rem 0; border:1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius:4px; overflow:hidden; }
+.live canvas { display:block; width:100%; height:var(--tall); outline:0; }
+.live canvas:focus-visible { outline:2px solid #ff397e; outline-offset:-2px; }
+.chart { margin:1.8rem 0; } .chart figcaption { display:flex; flex-wrap:wrap; gap:.3rem 1.2rem; justify-content:space-between; font-size:.88rem; margin-bottom:.9rem; }
+.chart figcaption i { display:inline-block; width:.75rem; height:.75rem; border-radius:2px; margin:0 .25rem 0 .7rem; vertical-align:-1px; }
+.chart i.old, .bar.old { background:#5b5762; } .chart i.new, .bar.new { background:#d4145a; }
+.bar-row { margin:0 0 1.1rem; } .bar-row strong { display:block; font-weight:500; font-size:.95rem; margin-bottom:.3rem; }
+.bar { height:1.7rem; margin-bottom:3px; border-radius:0 3px 3px 0; color:#fff; font-size:.85rem; font-weight:600; display:flex; align-items:center; min-width:2.6rem; } .bar span { padding-left:.55rem; }
 .article-copy p > code, .article-copy li > code { overflow-wrap:anywhere; }
 </style>

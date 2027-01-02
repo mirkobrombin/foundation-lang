@@ -1,0 +1,22 @@
+import std.cli
+
+fn main(args [String]) i32 {
+    var tool = cli.New("greet", "Says hello")
+    tool.Flag(cli.Flag { Name = "times" Short = "n" Help = "How often" Kind = .Integer Default = "1" })
+    tool.Argument(cli.Argument { Name = "name" Help = "Who to greet" })
+    match tool.Parse(args) {
+        Run(given): {
+            const times = given.Integer("times") else { 1 }
+            for turn in 0..times { print("hello " + given.Text("name")) }
+            0
+        }
+        Show(written): {
+            print(written)
+            0
+        }
+        Wrong(reason): {
+            print(reason)
+            2
+        }
+    }
+}

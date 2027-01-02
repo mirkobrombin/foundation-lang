@@ -1,0 +1,94 @@
+package gallery.example
+
+import foundation.ui
+import foundation.ui.window
+import std.format
+
+struct Shop {
+    Tab usize
+    Look usize
+    Day usize
+    Row usize
+    Full bool
+    Milk bool
+    Strength i32
+}
+
+fn draw(&shop Shop, &screen ui.Screen) void {
+    choose(&shop, &screen)
+    screen.Card("Coffee shop")
+    discard screen.Choice("Look", ["Pink", "Blue", "Amber"], &shop.Look)
+    discard screen.Tabs("Parts", ["Sales", "Orders", "Recipe"], &shop.Tab)
+    if shop.Tab == 0 { sales(&shop, &screen) }
+    if shop.Tab == 1 { orders(&shop, &screen) }
+    if shop.Tab == 2 { recipe(&shop, &screen) }
+    screen.End()
+    screen.End()
+}
+
+fn choose(&shop Shop, &screen ui.Screen) void {
+    const base = ui.FoundationLooks()
+    const styles = [
+        "",
+        "radius 14\ncut 0\nlight\naccent #0B66C3\ndark\naccent #7FC0FF",
+        "radius 2\ncut 0\nlight\naccent #A14B00\ndark\naccent #FFB454"
+    ]
+    const looks = base.With(styles[shop.Look]) else { base }
+    screen.Look = looks.For(screen.Dark)
+}
+
+fn sales(&shop Shop, &screen ui.Screen) void {
+    const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    const cups = [42, 58, 51, 74, 96, 120, 88]
+    discard screen.Curve("Cups sold", days, cups, &shop.Day)
+    screen.Status(days[shop.Day] + ": " + format.I32(cups[shop.Day]) + " cups")
+}
+
+fn orders(&shop Shop, &screen ui.Screen) void {
+    const cities = ["Rome", "Lisbon", "Oslo", "Vienna", "Dublin"]
+    const rows = screen.LongTable("Orders", [2, 3, 2], 100000, 7)
+    screen.TableRow()
+    discard screen.Head("Order", true)
+    discard screen.Head("City", false)
+    discard screen.Head("Cups", false)
+    screen.End()
+    for row in rows.First..rows.Last {
+        if screen.TableChoice(row == shop.Row) { shop.Row = row }
+        screen.Cell(format.Usize(row + 1))
+        screen.Cell(cities[row * 7 % 5])
+        screen.Cell(format.Usize(row * 13 % 9 + 1))
+        screen.End()
+    }
+    screen.End()
+}
+
+fn recipe(&shop Shop, &screen ui.Screen) void {
+    discard screen.Slider("Strength", &shop.Strength, 1, 10)
+    discard screen.Switch("Oat milk", &shop.Milk)
+    discard screen.Check("Large cup", &shop.Full)
+    screen.Progress("Beans left", 100 - shop.Strength * 8)
+    discard screen.Add(ui.Button {
+        Label = "Make it"
+        Tokens = ui.ButtonTokens { Effect = .Burst }
+    })
+}
+
+fn newShop() Shop {
+    Shop { Tab = 0 Look = 0 Day = 4 Row = 0 Full = true Milk = true Strength = 6 }
+}
+
+@target(freestanding)
+extern c fn Page() void as foundation_page {
+    window.Page<Shop>(newShop(), draw)
+}
+
+@target(hosted)
+fn main() i32 {
+    match window.Run<Shop>("Coffee shop", 520, 560, newShop(), draw) {
+        Ok(last): { return 0 }
+        Err(error): {
+            print(error.Words)
+            return 1
+        }
+    }
+}
