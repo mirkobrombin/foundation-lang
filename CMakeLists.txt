@@ -9760,7 +9760,7 @@ if(BUILD_TESTING)
         # Forge has no Intel macOS.
         if(backend STREQUAL "forge" AND
            (NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$" OR
-            APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64"))
+            (APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")))
             continue()
         endif()
         set(release_readelf "")
