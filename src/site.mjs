@@ -67,8 +67,8 @@ export const verificationPost = {
 };
 export const sdkVersion = latestSdkNews.version;
 const strataSource = 'https://github.com/mirkobrombin/strata';
-const strataVersion = '0.7.0';
-export const strata = { version: strataVersion, day: '31 December 2026', source: strataSource, release: strataSource + '/releases/tag/v' + strataVersion };
+const strataVersion = '0.8.0';
+export const strata = { version: strataVersion, day: '2 January 2027', source: strataSource, release: strataSource + '/releases/tag/v' + strataVersion };
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
 
 export const javascriptLaunchPost = {
